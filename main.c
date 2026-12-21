@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "arena.h"
 
 enum tokenkind {
     T_IDENT,
@@ -14,10 +15,14 @@ enum tokenkind {
 };
 
 typedef struct {
-    enum tokenkind kind;
-    // size_t line, col;
     char* start;
     size_t len;
+} string_view;
+
+typedef struct {
+    enum tokenkind kind;
+    // size_t line, col;
+    string_view sv;
 } token;
 
 struct lex_ctx {
@@ -57,7 +62,7 @@ static token lex_next_token(struct lex_ctx* self) {
     lex_skip_whitespace(self);
 
     size_t start = self->pos-1;
-    #define TOK(k) (token){.kind = (k), .start = self->source + start, .len = self->pos - start - 1}
+    #define TOK(k) (token){.kind = (k), .sv = (string_view) { .start = self->source + start, .len = self->pos - start - 1}}
 
     if (self->curr_char == EOF) return TOK(T_EOF);
 
@@ -101,7 +106,79 @@ static token lex_next_token(struct lex_ctx* self) {
     #undef TOK
 }
 
+// struct ast_decl {
+//     struct ast_decl* decl;
+// };
 
+typedef struct ast_expr ast_expr;
+
+struct ast_arg {
+    ast_expr* arg;
+    struct ast_arg* next;
+};
+
+struct ast_call_expr {
+    ast_expr* callee;
+    struct ast_arg* args;
+};
+
+enum literal_type {
+    L_STRING,
+};
+
+struct ast_string {
+    string_view string;
+};
+
+struct ast_literal_expr {
+    enum literal_type type;
+    union {
+        struct ast_string string;
+    };
+};
+
+struct ast_ident_expr {
+    string_view name;
+};
+
+enum ast_expr_type {
+    E_CALL,
+    E_LITERAL,
+    E_IDENT,
+};
+
+struct ast_expr {
+    enum ast_expr_type type;
+    union {
+        struct ast_call_expr call;
+        struct ast_literal_expr lit;
+        struct ast_ident_expr ident;
+    };
+    struct ast_expr* next;
+};
+
+struct ast_module {
+    // struct ast_decl* decls;
+    struct ast_expr* exprs;
+};
+
+struct parse_ctx {
+    struct lex_ctx lex_ctx;
+    token curr_token;
+    arena_t* arena;
+};
+
+static void parse_module(struct parse_ctx* self) {
+    // uuhhh... ehhhhhh
+}
+
+static void parse_init(struct parse_ctx* self, char* source, size_t source_size, arena_t* arena) {
+    if (!self || !source) return;
+    self->lex_ctx = (struct lex_ctx) {0};
+    lex_init(&self->lex_ctx, source, source_size);
+    self->curr_token = lex_next_token(&self->lex_ctx);
+    self->arena = arena;
+}
 
 int main(int argc, char** argv) {
     if (argc < 2) return 1;
@@ -112,7 +189,13 @@ int main(int argc, char** argv) {
     size_t size = ftell(f);
     fseek(f, 0, SEEK_SET);
 
-    char* content = malloc(size);
+    arena_t* arena = arena_init(64*1024*1024);
+    if (!arena) {
+        fclose(f);
+        return 1;
+    }
+
+    char* content = arena_alloc(arena, size);
     if (!content) {
         fclose(f);
         return 1;
@@ -133,7 +216,7 @@ int main(int argc, char** argv) {
         if (t.kind == T_ERROR) {
             break;
         }
-        printf("%d; %.*s\n", t.kind, (int)t.len, t.start);
+        printf("%d; %.*s\n", t.kind, (int)t.sv.len, t.sv.start);
     }
 
 

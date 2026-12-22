@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/_types/_mode_t.h>
 #include "arena.h"
 
@@ -125,6 +126,7 @@ struct ast_arg {
 struct ast_call_expr {
     ast_expr* callee;
     struct ast_arg* args;
+    int argc;
 };
 
 enum literal_type {
@@ -233,7 +235,7 @@ static struct ast_expr* parse_primary(struct parse_ctx* self) {
 
 // arg_list = arg {"," arg} ;
 // arg = expr ;
-static struct ast_arg* parse_arg_list(struct parse_ctx* self) {
+static struct ast_arg* parse_arg_list(struct parse_ctx* self, int* argc) {
     struct ast_arg* first = NULL;
     struct ast_arg* last = NULL;
 
@@ -258,6 +260,7 @@ static struct ast_arg* parse_arg_list(struct parse_ctx* self) {
 
         last = arg;
 
+        *argc += 1;
         if (!parse_match(self, T_COMMA)) break;
     }
 
@@ -278,7 +281,7 @@ static struct ast_expr* parse_call(struct parse_ctx* self, struct ast_expr* call
     parse_advance(self); // skip the '('
 
     if (self->curr_token.kind != T_RPAREN) {
-        expr->call.args = parse_arg_list(self);
+        expr->call.args = parse_arg_list(self, &expr->call.argc);
     }
 
     if (!parse_expect(self, T_RPAREN)) {
@@ -353,6 +356,7 @@ static void parse_init(struct parse_ctx* self, char* source, size_t source_size,
 }
 
 
+// Printer
 
 static void print_indent(int depth) {
     for (int i = 0; i < depth; i++)
@@ -401,6 +405,8 @@ static void print_expr(struct ast_expr* expr, int depth) {
             for (struct ast_arg* a = expr->call.args; a; a = a->next) {
                 print_expr(a->arg, depth + 2);
             }
+            print_indent(depth + 1);
+            printf("argc: %d\n", expr->call.argc);
             print_indent(depth);
             printf(")\n");
             break;
@@ -425,6 +431,164 @@ static void print_module(struct ast_module* module) {
     printf("}\n");
 }
 
+
+// Interpreter
+
+struct eval_env {
+    struct binding* bindings;
+    struct eval_env* parent;
+};
+
+struct eval_ctx {
+    arena_t* arena;
+    struct eval_env* global_env;
+};
+
+typedef struct value value;
+typedef value (*builtin)(struct eval_ctx* ctx, int argc, value* argv);
+
+struct binding {
+    string_view name;
+    value* value;
+    struct binding* next;
+};
+
+enum valuetype {
+    V_NIL,
+    V_STRING,
+    V_BUILTIN,
+};
+
+struct value {
+    enum valuetype type;
+    union {
+        string_view string;
+        builtin builtin;
+    };
+    // ref count in future
+};
+
+static value* env_search( struct eval_env* env, string_view name) {
+    if (!env) return NULL;
+
+    for (struct binding* bind = env->bindings; bind; bind = bind->next) {
+        if (name.len != bind->name.len) continue;
+        if (strncmp(bind->name.start, name.start, name.len) == 0) {
+            return bind->value;
+        }
+    }
+
+    return NULL;
+}
+
+static bool env_add(struct eval_ctx* ctx, struct eval_env* env, string_view name, value* value) {
+    if (!env || !ctx) return false;
+
+    struct binding* bind = arena_alloc(ctx->arena, sizeof(struct binding));
+    if (!bind) return false;
+
+    *bind = (struct binding) {
+        .name = name,
+        .value = value,
+        .next = NULL,
+    };
+
+    if (!env->bindings) {
+        env->bindings = bind;
+        return true;
+    }
+
+    struct binding* last = env->bindings;
+    while (last->next) {
+        last = last->next;
+    }
+
+    last->next = bind;
+    return true;
+}
+
+static value evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr) {
+    if (!ctx || !expr) return (value) {.type = V_NIL};
+
+    switch (expr->type) {
+        case E_LITERAL: {
+            switch (expr->lit.type) {
+                case L_STRING: {
+                    return (value){
+                        .type = V_STRING,
+                        .string = expr->lit.string.string,
+                    };
+                } break;
+                default:
+                    return (value) {.type = V_NIL};
+            }
+        } break;
+        case E_IDENT: {
+            value* val = env_search(ctx->global_env, expr->ident.name);
+            if (!val) {
+                printf("Undefined identifier `%.*s`\n", (int)expr->ident.name.len, expr->ident.name.start);
+                return (value) {.type = V_NIL};
+            }
+            return *val;
+        } break;
+        case E_CALL: {
+            value callee = evaluate_expr(ctx, expr->call.callee);
+            if (callee.type != V_BUILTIN) {
+                printf("Cannot call\n");
+                return (value) {.type = V_NIL};
+            }
+            int argc = expr->call.argc;
+            value* argv = arena_alloc(ctx->arena, sizeof(struct value) * argc);
+            if (!argv) {
+                error("evaluate_expr, case E_CALL: allocation failed");
+                return (value) {.type = V_NIL};
+            }
+            int i = 0;
+            for (struct ast_arg* arg = expr->call.args; arg && i < argc; arg = arg->next, i++) {
+                argv[i] = evaluate_expr(ctx, arg->arg);
+            }
+            return callee.builtin(ctx, argc, argv);
+        } break;
+        default:
+            // UNREACHABLE
+            break;
+    }
+}
+
+static void evaluate_module(struct eval_ctx* ctx, struct ast_module* mod) {
+    if (!ctx || !mod) return;
+
+    for (struct ast_expr* expr = mod->exprs; expr; expr = expr->next) {
+        evaluate_expr(ctx, expr);
+    }
+}
+
+
+// Built-in functions
+
+static char* builtins[] = {
+    "println",
+};
+
+value println(struct eval_ctx* ctx, int argc, value* argv) {
+    if (!ctx || argc == 0) return (value) {.type = V_NIL};
+
+    for (int i = 0; i < argc; i++) {
+        switch (argv[i].type) {
+            case V_STRING: {
+                printf("%.*s", (int)argv[i].string.len, argv[i].string.start);
+            } break;
+            default:
+                break;
+        }
+    }
+
+    printf("\n");
+
+    return (value) {.type = V_NIL};
+}
+
+// Main
 
 int main(int argc, char** argv) {
     if (argc < 2) return 1;
@@ -473,7 +637,34 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    print_module(module);
+    // print_module(module);
+
+    struct eval_env env = {0};
+    struct eval_ctx ctx = {
+        .arena = arena,
+        .global_env = &env,
+    };
+
+    value* value = arena_alloc(arena, sizeof(struct value));
+    if (!value) {
+        arena_destroy(arena, true);
+        return 1;
+    }
+    value->type = V_BUILTIN;
+    value->builtin = println;
+    env_add(&ctx, &env,
+        (string_view){
+            .start = builtins[0],
+            .len = strlen(builtins[0])
+        },
+        value
+    );
+
+    // for (struct binding* bind = env.bindings; bind; bind = bind->next) {
+    //     printf("%.*s | %d\n", (int)bind->name.len, bind->name.start, bind->value->type);
+    // }
+
+    evaluate_module(&ctx, module);
 
     arena_destroy(arena, true);
     return 0;

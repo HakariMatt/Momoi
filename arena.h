@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <string.h>
+#include <stdio.h>
 
 typedef enum {
 	ARENA_ERR_OK,
@@ -76,6 +78,7 @@ static inline void* arena_alloc(arena_t* const arena, const size_t len) {
 
         if (!new_backer) {
             arena->err = ARENA_ERR_ALLOC;
+            printf("Error: arena_alloc: realloc failed.");
             return NULL;
         }
 
@@ -88,6 +91,8 @@ static inline void* arena_alloc(arena_t* const arena, const size_t len) {
 
     arena->pos += len;
     arena->len += len;
+
+    memset(ret, 0, len);
 
     arena->err = ARENA_ERR_OK;
     return ret;

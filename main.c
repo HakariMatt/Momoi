@@ -712,6 +712,7 @@ static void print_expr(struct ast_expr* expr, int depth) {
             printf("Unary(\n");
             print_indent(depth+1);
             printf("op: %d\n", expr->unary.op);
+            print_indent(depth+1);
             printf("operand:\n");
             print_expr(expr->unary.operand, depth + 2);
             print_indent(depth);
@@ -1000,7 +1001,7 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
             if (!evaluate_expr(ctx, expr->unary.operand, &operand)) {
                 return false;
             }
-            if (!unop_functions[expr->binary.op](ctx, &operand, out)) {
+            if (!unop_functions[expr->unary.op](ctx, &operand, out)) {
                 return false;
             }
             return true;
@@ -1115,10 +1116,6 @@ static bool evaluate_module(struct eval_ctx* ctx, struct ast_module* mod) {
 
 // Built-in functions
 
-static char* builtins[] = {
-    "println",
-};
-
 bool println(struct eval_ctx* ctx, int argc, value* argv, value* out) {
     if (!ctx || argc == 0) {
         *out = (value) {.type = V_NIL};
@@ -1141,6 +1138,37 @@ bool println(struct eval_ctx* ctx, int argc, value* argv, value* out) {
     printf("\n");
 
     *out = (value) {.type = V_NIL};
+    return true;
+}
+
+struct builtin_def {
+    char* name;
+    builtin fn;
+};
+
+static struct builtin_def builtins[] = {
+    {"println", println},
+};
+
+static bool register_builtins(struct eval_ctx* ctx, struct eval_env* env) {
+    size_t builtins_count = sizeof(builtins) / sizeof(builtins[0]);
+
+    for (size_t i = 0; i < builtins_count; i++) {
+        value* value = arena_alloc(ctx->arena, sizeof(struct value));
+        if (!value) {
+            arena_destroy(ctx->arena, true);
+            return false;
+        }
+        value->type = V_BUILTIN;
+        value->builtin = builtins[i].fn;
+        if (!env_add(ctx, env,
+            (string_view){
+                .start = builtins[i].name,
+                .len = strlen(builtins[i].name)
+            },
+            value
+        )) return false;
+    }
     return true;
 }
 
@@ -1196,21 +1224,10 @@ int main(int argc, char** argv) {
         .arena = arena,
         .global_env = &env,
     };
-
-    value* value = arena_alloc(arena, sizeof(struct value));
-    if (!value) {
+    if (!register_builtins(&ctx, &env)) {
         arena_destroy(arena, true);
         return 1;
     }
-    value->type = V_BUILTIN;
-    value->builtin = println;
-    env_add(&ctx, &env,
-        (string_view){
-            .start = builtins[0],
-            .len = strlen(builtins[0])
-        },
-        value
-    );
 
     // for (struct binding* bind = env.bindings; bind; bind = bind->next) {
     //     printf("%.*s | %d\n", (int)bind->name.len, bind->name.start, bind->value->type);

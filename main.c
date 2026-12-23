@@ -5,6 +5,10 @@
 #include <string.h>
 #include "arena.h"
 
+struct diag {
+    size_t errors;
+};
+
 enum tokenkind {
     T_IDENT,
     T_LPAREN,
@@ -35,34 +39,36 @@ struct lex_ctx {
     size_t pos;
     size_t source_size;
     size_t line, col; // 1 based
-    bool had_error;
+    struct diag* diag;
 };
 
-static void error(char* file, size_t line, size_t col, const char* msg) {
+static void error(struct diag* diag, char* file, size_t line, size_t col, const char* msg) {
     printf("%s:%zu:%zu: error: %s\n", file, line, col, msg);
+    diag->errors += 1;
 }
 
 static void lex_advance(struct lex_ctx* self) {
     if (!self) return;
-    if (self->pos >= self->source_size){ self->curr_char = EOF; return; }
-    self->curr_char = self->source[self->pos++];
+    if (self->pos >= self->source_size){ self->curr_char = EOF; self->pos++; return; }
     if (self->curr_char == '\n') {
         self->line += 1;
         self->col = 1;
     } else {
         self->col += 1;
     }
+    self->curr_char = self->source[self->pos++];
 }
 
-static void lex_init(struct lex_ctx* self, char* filename, char* source, size_t source_size) {
+static void lex_init(struct lex_ctx* self, char* filename, char* source, size_t source_size, struct diag* diag) {
     if (!self || !source || source_size <= 0) return;
     self->source = source;
     self->filename = filename;
     self->source_size = source_size;
     self->pos = 0;
     self->line = 1;
-    self->col = 1;
     lex_advance(self);
+    self->col = 1;
+    self->diag = diag;
 }
 
 static void lex_skip_whitespace(struct lex_ctx* self) {
@@ -110,8 +116,7 @@ static token lex_next_token(struct lex_ctx* self) {
             lex_advance(self);
             while (self->curr_char != '"') {
                 if (self->curr_char == EOF) {
-                    error(self->filename, line, col, "unterminated string.");
-                    self->had_error = true;
+                    error(self->diag, self->filename, line, col, "unterminated string.");
                     return TOK(T_ERROR);
                 }
                 lex_advance(self);
@@ -128,8 +133,7 @@ static token lex_next_token(struct lex_ctx* self) {
             return TOK(T_COMMA);
         default:
             lex_advance(self);
-            error(self->filename, line, col, "Unexpected character");
-            self->had_error = true;
+            error(self->diag, self->filename, line, col, "Unexpected character");
             return TOK(T_ERROR);
     }
 
@@ -199,10 +203,10 @@ struct parse_ctx {
     struct lex_ctx lex_ctx;
     token curr_token;
     arena_t* arena;
-    bool had_error;
+    struct diag* diag;
 };
 
-static struct ast_expr* parse_expr(struct parse_ctx* self);
+static bool parse_expr(struct parse_ctx* self, struct ast_expr** out);
 
 static void parse_advance(struct parse_ctx* self) {
     if (!self) return;
@@ -218,195 +222,216 @@ static bool parse_match(struct parse_ctx* self, enum tokenkind kind) {
     return false;
 }
 
-static bool parse_expect(struct parse_ctx* self, enum tokenkind kind) {
-    if (!self) return false;
-    if (parse_match(self, kind)) {
-        return true;
-    }
-    self->had_error = true;
-    return false;
-}
-
 // primary = IDENT | LITERAL ;
-static struct ast_expr* parse_primary(struct parse_ctx* self) {
-    if (!self) return NULL;
+static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self) return false;
+    if (self->diag->errors) return false;
 
-    size_t line = self->lex_ctx.line;
-    size_t col = self->lex_ctx.col;
+    size_t line = self->curr_token.line;
+    size_t col = self->curr_token.col;
 
-    struct ast_expr* expr = arena_alloc(self->arena, sizeof(ast_expr));
-    if (!expr) {
-        // error("parse_primary: expr allocation failed");
-        return NULL;
+    *out = arena_alloc(self->arena, sizeof(ast_expr));
+    if (!out) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_primary: expr allocation failed"
+        );
+        return false;
     }
 
-    expr->line = line;
-    expr->col = col;
-    expr->file = self->lex_ctx.filename;
+    (*out)->line = line;
+    (*out)->col = col;
+    (*out)->file = self->lex_ctx.filename;
 
     switch (self->curr_token.kind) {
         case T_IDENT: {
-            expr->type = E_IDENT;
-            expr->ident.name = self->curr_token.sv;
+            (*out)->type = E_IDENT;
+            (*out)->ident.name = self->curr_token.sv;
             parse_advance(self);
-            return expr;
+            return true;
         }
         case T_STRING: {
-            expr->type = E_LITERAL;
-            expr->lit.type = L_STRING;
-            expr->lit.string.string = self->curr_token.sv;
+            (*out)->type = E_LITERAL;
+            (*out)->lit.type = L_STRING;
+            (*out)->lit.string.string = self->curr_token.sv;
             parse_advance(self);
-            return expr;
+            return true;
         }
-        default: break;
+        default: {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "unexpected token"
+            );
+            return false;
+        } break;
     }
-
-    self->had_error = true;
-    // error("parse_primary: unexpected token");
-    return NULL;
 }
 
 // arg_list = arg {"," arg} ;
 // arg = expr ;
-static struct ast_arg* parse_arg_list(struct parse_ctx* self, int* argc) {
+static bool parse_arg_list(struct parse_ctx* self, int* argc, struct ast_arg** out) {
+    if (!self || self->diag->errors) return false;
     struct ast_arg* first = NULL;
     struct ast_arg* last = NULL;
 
-    while (!self->had_error) {
-        struct ast_arg* arg = arena_alloc(self->arena, sizeof(struct ast_arg));
-        if (!arg) {
-            self->had_error = true;
-            // error("parse_arg_list: arg allocation failed");
-            return NULL;
+    while (!self->diag->errors) {
+        struct ast_arg* expr = arena_alloc(self->arena, sizeof(struct ast_arg));
+        if (!expr) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "parse_arg_list: arg allocation failed"
+            );
+            return false;
         }
 
-        arg->arg = parse_expr(self);
-        if (!arg->arg) {
+        if (!parse_expr(self, &expr->arg)) {
             // error("parse_arg_list: parse_expr returned NULL");
-            return NULL;
+            return false;
         }
 
         if (!first)
-            first = arg;
+            first = expr;
         else
-            last->next = arg;
+            last->next = expr;
 
-        last = arg;
+        last = expr;
 
         *argc += 1;
         if (!parse_match(self, T_COMMA)) break;
     }
 
-    return first;
+    *out = first;
+    return true;
 }
 
 // call = "(" [arg_list] ")" ;
-static struct ast_expr* parse_call(struct parse_ctx* self, struct ast_expr* callee) {
-    size_t line = self->lex_ctx.line;
-    size_t col = self->lex_ctx.col;
-
-    struct ast_expr* expr = arena_alloc(self->arena, sizeof(struct ast_expr));
-    if (!expr) {
-        // error("parse_call: expr allocation failed");
-        return NULL;
+static bool parse_call(struct parse_ctx* self, struct ast_expr* callee, struct ast_expr** out) {
+    if (!self || self->diag->errors) return false;
+    size_t line = self->curr_token.line;
+    size_t col = self->curr_token.col;
+    struct ast_expr* callee_ = callee;
+    *out = arena_alloc(self->arena, sizeof(struct ast_expr));
+    if (!*out) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_call: expr allocation failed"
+        );
+        return false;
     }
 
-    expr->type = E_CALL;
-    expr->call.callee = callee;
-    expr->line = line;
-    expr->col = col;
-    expr->file = self->lex_ctx.filename;
+    (*out)->type = E_CALL;
+    (*out)->call.callee = callee_;
+    (*out)->line = line;
+    (*out)->col = col;
+    (*out)->file = self->lex_ctx.filename;
 
     parse_advance(self); // skip the '('
 
     if (self->curr_token.kind != T_RPAREN) {
-        expr->call.args = parse_arg_list(self, &expr->call.argc);
+         if(!parse_arg_list(self, &(*out)->call.argc, &(*out)->call.args)) {
+             return false;
+         }
     }
 
-    if (!parse_expect(self, T_RPAREN)) {
-        error(expr->file, self->curr_token.line, self->curr_token.col, "Expected `)`");
-        return NULL;
+    if (!parse_match(self, T_RPAREN)) {
+        error(
+            self->diag,
+            (*out)->file,
+            self->curr_token.line,
+            self->curr_token.col,
+            "Expected `)`"
+        );
+        return false;
     }
-    return expr;
+    return true;
 }
 
 // postfix = primary { call } ;
-static struct ast_expr* parse_postfix(struct parse_ctx* self) {
-    size_t line = self->lex_ctx.line;
-    size_t col = self->lex_ctx.col;
-
-    struct ast_expr* expr = parse_primary(self);
-    if (!expr) {
+static bool parse_postfix(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self || self->diag->errors) return false;
+    if (!parse_primary(self, out)) {
         // error("parse_postfix: parse_primary returned NULL");
-        return NULL;
+        return false;
     }
-
-    expr->line = line;
-    expr->col = col;
-    expr->file = self->lex_ctx.filename;
 
     while (self->curr_token.kind == T_LPAREN) {
-        expr = parse_call(self, expr);
-        if (!expr) {
+        if (!parse_call(self, *out, out)) {
             // error("parse_postfix: parse_call returned NULL");
-            return NULL;
+            return false;
         }
     }
-    return expr;
+    return true;
 }
 
 // expr = postfix ;
-static struct ast_expr* parse_expr(struct parse_ctx* self) {
-    size_t line = self->lex_ctx.line;
-    size_t col = self->lex_ctx.col;
+static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self || self->diag->errors) return false;
 
-    struct ast_expr* expr = parse_postfix(self);
-    if (!expr) {
+    if (!parse_postfix(self, out)) {
         // error("parse_expr: parse_postfix returned NULL");
-        return NULL;
+        return false;
     }
 
-    expr->line = line;
-    expr->col = col;
-    expr->file = self->lex_ctx.filename;
-
-    return expr;
+    return true;
 }
 
 // module = { expr } ;
-static struct ast_module* parse_module(struct parse_ctx* self) {
-    struct ast_module* module = arena_alloc(self->arena, sizeof(struct ast_module));
-    if (!module) {
-        // error("parse_module: module allocation failed");
-        return NULL;
+static bool parse_module(struct parse_ctx* self, struct ast_module** out) {
+    if (!self || self->diag->errors) return false;
+    *out = arena_alloc(self->arena, sizeof(struct ast_module));
+    if (!*out) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_module: module allocation failed"
+        );
+        return false;
     }
 
     struct ast_expr* last = NULL;
 
     while (self->curr_token.kind != T_EOF) {
-        struct ast_expr* expr = parse_expr(self);
-        if (!expr) {
+        if (self->diag->errors) {
+            break;
+        }
+        struct ast_expr* expr = NULL;
+        if (!parse_expr(self, &expr)) {
             // error("parse_module: expr allocation failed");
-            return NULL;
+            return false;
         }
 
-        if (!module->exprs)
-            module->exprs = expr;
+        if (!(*out)->exprs)
+            (*out)->exprs = expr;
         else
             last->next = expr;
 
         last = expr;
     }
 
-    return module;
+    return true;
 }
 
-static void parse_init(struct parse_ctx* self, char* filename, char* source, size_t source_size, arena_t* arena) {
+static void parse_init(struct parse_ctx* self, char* filename, char* source, size_t source_size, arena_t* arena, struct diag* diag) {
     if (!self || !source) return;
     self->lex_ctx = (struct lex_ctx) {0};
-    lex_init(&self->lex_ctx, filename, source, source_size);
+    lex_init(&self->lex_ctx, filename, source, source_size, diag);
     self->curr_token = lex_next_token(&self->lex_ctx);
     self->arena = arena;
+    self->diag = diag;
 }
 
 
@@ -496,10 +521,11 @@ struct eval_env {
 struct eval_ctx {
     arena_t* arena;
     struct eval_env* global_env;
+    struct diag diag;
 };
 
 typedef struct value value;
-typedef value (*builtin)(struct eval_ctx* ctx, int argc, value* argv);
+typedef bool (*builtin)(struct eval_ctx* ctx, int argc, value* argv, value* out);
 
 struct binding {
     string_view name;
@@ -561,60 +587,100 @@ static bool env_add(struct eval_ctx* ctx, struct eval_env* env, string_view name
     return true;
 }
 
-static value evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr) {
-    if (!ctx || !expr) return (value) {.type = V_NIL};
+static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* out) {
+    if (!ctx || !expr) {
+        *out = (value) {.type = V_NIL};
+        return false;
+    }
 
     switch (expr->type) {
         case E_LITERAL: {
             switch (expr->lit.type) {
                 case L_STRING: {
-                    return (value){
+                    *out = (value){
                         .type = V_STRING,
                         .string = expr->lit.string.string,
                     };
-                } break;
-                default:
-                    return (value) {.type = V_NIL};
+                    return true;
+                }
+                default: {
+                    *out = (value) {.type = V_NIL};
+                    return false;
+                }
             }
-        } break;
+        }
         case E_IDENT: {
             value* val = env_search(ctx->global_env, expr->ident.name);
             if (!val) {
-                error(expr->file, expr->line, expr->col, "Undefined identifier");
-                return (value) {.type = V_NIL};
+                error(
+                    &ctx->diag,
+                    expr->file,
+                    expr->line,
+                    expr->col,
+                    "Undefined identifier"
+                );
+                *out = (value) {.type = V_NIL};
+                return false;
             }
-            return *val;
-        } break;
+            *out = *val;
+            return true;
+        }
         case E_CALL: {
-            value callee = evaluate_expr(ctx, expr->call.callee);
+            value callee;
+            evaluate_expr(ctx, expr->call.callee, &callee);
             if (callee.type != V_BUILTIN) {
-                error(expr->file, expr->line, expr->col, "Cannot call");
-                return (value) {.type = V_NIL};
+                error(
+                    &ctx->diag,
+                    expr->file,
+                    expr->line,
+                    expr->col,
+                    "the value produced cannot be called"
+                );
+                *out = (value) {.type = V_NIL};
+                return false;
             }
             int argc = expr->call.argc;
             value* argv = arena_alloc(ctx->arena, sizeof(struct value) * argc);
             if (!argv) {
-                error(expr->file, expr->line, expr->col, "evaluate_expr, case E_CALL: allocation failed");
-                return (value) {.type = V_NIL};
+                error(
+                    &ctx->diag,
+                    expr->file,
+                    expr->line,
+                    expr->col,
+                    "evaluate_expr, case E_CALL: allocation failed"
+                );
+                *out = (value) {.type = V_NIL};
+                return false;
             }
             int i = 0;
             for (struct ast_arg* arg = expr->call.args; arg && i < argc; arg = arg->next, i++) {
-                argv[i] = evaluate_expr(ctx, arg->arg);
+                if(!evaluate_expr(ctx, arg->arg, &argv[i])) {
+                    return false;
+                }
             }
-            return callee.builtin(ctx, argc, argv);
+            if (!callee.builtin(ctx, argc, argv, out)) {
+                return false;
+            }
+            return true;
         } break;
         default:
             // UNREACHABLE
-            break;
+            *out = (struct value) {.type = V_NIL};
+            return false;
     }
 }
 
-static void evaluate_module(struct eval_ctx* ctx, struct ast_module* mod) {
-    if (!ctx || !mod) return;
+static bool evaluate_module(struct eval_ctx* ctx, struct ast_module* mod) {
+    if (!ctx || !mod) return false;
 
     for (struct ast_expr* expr = mod->exprs; expr; expr = expr->next) {
-        evaluate_expr(ctx, expr);
+        value val;
+        if (!evaluate_expr(ctx, expr, &val)) {
+            return false;
+        }
     }
+
+    return true;
 }
 
 
@@ -624,8 +690,11 @@ static char* builtins[] = {
     "println",
 };
 
-value println(struct eval_ctx* ctx, int argc, value* argv) {
-    if (!ctx || argc == 0) return (value) {.type = V_NIL};
+bool println(struct eval_ctx* ctx, int argc, value* argv, value* out) {
+    if (!ctx || argc == 0) {
+        *out = (value) {.type = V_NIL};
+        return false;
+    }
 
     for (int i = 0; i < argc; i++) {
         switch (argv[i].type) {
@@ -639,59 +708,44 @@ value println(struct eval_ctx* ctx, int argc, value* argv) {
 
     printf("\n");
 
-    return (value) {.type = V_NIL};
+    *out = (value) {.type = V_NIL};
+    return true;
 }
 
 // Main
 
 int main(int argc, char** argv) {
+
+    #define CLEANUP_RET(f, e) do { fclose((f)); return (e); } while(0)
+    #define CLEANUP_ARENA_RET(a, f, e) do { arena_destroy((a), true); fclose((f)); return (e); } while(0)
+
     if (argc < 2) return 1;
     FILE* f = fopen(argv[1], "r");
     if (!f) return 1;
 
-    fseek(f, 0, SEEK_END);
-    size_t size = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (fseek(f, 0, SEEK_END) != 0) CLEANUP_RET(f, 1);
+    ssize_t size = ftell(f);
+    if (size == -1) CLEANUP_RET(f, 1);
+    if (fseek(f, 0, SEEK_SET) != 0) CLEANUP_RET(f, 1);
 
     arena_t* arena = arena_init(64*1024*1024);
-    if (!arena) {
-        fclose(f);
-        return 1;
-    }
+    if (!arena) CLEANUP_RET(f, 1);
 
     char* text = arena_alloc(arena, size);
-    if (!text) {
-        fclose(f);
-        return 1;
-    }
+    if (!text) CLEANUP_ARENA_RET(arena, f, 1);
 
-    if (fread(text, 1, size, f) != size) {
-        free(text); fclose(f); return 1;
-    }
+    if (fread(text, 1, size, f) != (size_t)size) CLEANUP_ARENA_RET(arena, f, 1);
     fclose(f);
 
-    // printf("%s\n", content);
-    // printf("--------------------\n");
 
-    // struct lex_ctx lex = {0};
-    // lex_init(&lex, content, size);
-    // token t = {0};
-    // while ((t = lex_next_token(&lex)).kind != T_EOF) {
-    //     if (t.kind == T_ERROR) {
-    //         break;
-    //     }
-    //     printf("%d; %.*s\n", t.kind, (int)t.sv.len, t.sv.start);
-    // }
+    struct diag diag = {0};
 
     struct parse_ctx parse = {0};
-    parse_init(&parse, argv[1], text, size, arena);
-    struct ast_module* module = parse_module(&parse);
-    if (!module) {
-        arena_destroy(arena, true);
-        return 1;
-    }
-
-    if (parse.had_error) {
+    parse_init(&parse, argv[1], text, size, arena, &diag);
+    struct ast_module* module = NULL;
+    parse_module(&parse, &module);
+    if(diag.errors > 0) {
+        printf("%zu %s produced\n", diag.errors, diag.errors == 1 ? "error" : "errors");
         arena_destroy(arena, true);
         return 1;
     }

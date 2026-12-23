@@ -1,9 +1,46 @@
 ```
 module = { expr } ;
-expr = postfix ;
+
+expr = term ;
+
+// postponed
+logical_or = logical_and { "or" logical_and } ;
+logical_and = bit_or { "and" bit_or } ;
+bit_or = bit_xor { "|" bit_xor } ;
+bit_xor = bit_and { "^" bit_and } ;
+bit_and = equality { "&" equality } ;
+equality = relational { ("==" | "!=") relational } ;
+relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
+shift = term { ("<<" | ">>")  term } ;
+
+
+term = factor [ ("+" | "-") term ] ;
+factor = postfix [("*" | "/" | "%") factor ] ;
+
+
+//also postponed
+unary = ("-" | "!" | "~") unary | postfix ;
+
+
 postfix = primary { call } ;
 primary = IDENT | LITERAL ;
 call = "(" [arg_list] ")" ;
 arg_list = arg {"," arg} ;
 arg = expr ;
+
+LITERAL = string | number ;
 ```
+
+precedence
+1) () [] .
+2) + - ! ~ (unary)
+3) * / %
+4) + -
+5) << >>
+6) < > <= >=
+7) == !=
+8) & (bitwise)
+9) ^ (bitwise)
+10) | (bitwise)
+11) and (logical)
+12) or (logical)

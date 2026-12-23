@@ -1,8 +1,11 @@
 #include <ctype.h>
+#include <errno.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/errno.h>
 #include "arena.h"
 
 struct diag {
@@ -10,12 +13,17 @@ struct diag {
 };
 
 enum tokenkind {
+    T_INT,
     T_IDENT,
     T_LPAREN,
     T_RPAREN,
     T_STRING,
     T_SEMICOLON,
     T_COMMA,
+    T_PLUS,
+    T_MINUS,
+    T_STAR,
+    T_SLASH,
     T_ERROR,
     T_EOF,
 };
@@ -30,6 +38,7 @@ typedef struct {
     size_t line, col;
     char* filename;
     string_view sv;
+    long long integer;
 } token;
 
 struct lex_ctx {
@@ -45,6 +54,13 @@ struct lex_ctx {
 static void error(struct diag* diag, char* file, size_t line, size_t col, const char* msg) {
     printf("%s:%zu:%zu: error: %s\n", file, line, col, msg);
     diag->errors += 1;
+}
+
+static int lex_peek(struct lex_ctx* self) {
+    if (self->pos >= self->source_size) {
+        return EOF;
+    }
+    return self->source[self->pos+1];
 }
 
 static void lex_advance(struct lex_ctx* self) {
@@ -105,7 +121,40 @@ static token lex_next_token(struct lex_ctx* self) {
         return TOK(T_IDENT);
     }
 
+    if (isdigit(self->curr_char)) {
+        long long result = 0;
+        bool found_digit = false;
+
+        while (isdigit(self->curr_char)) {
+            int digit = self->curr_char - '0';
+            result = result * 10 + digit;
+            lex_advance(self);
+            found_digit = true;
+        }
+
+        if (!found_digit) {
+            error(self->diag, self->filename, line, col, "couldn't parse an integer");
+            return TOK(T_ERROR);
+        }
+
+        token tok = TOK(T_INT);
+        tok.integer = result;
+        return tok;
+    }
+
     switch (self->curr_char) {
+        case '+':
+            lex_advance(self);
+            return TOK(T_PLUS);
+        case '-':
+            lex_advance(self);
+            return TOK(T_MINUS);
+        case '*':
+            lex_advance(self);
+            return TOK(T_STAR);
+        case '/':
+            lex_advance(self);
+            return TOK(T_SLASH);
         case '(':
             lex_advance(self);
             return TOK(T_LPAREN);
@@ -136,13 +185,8 @@ static token lex_next_token(struct lex_ctx* self) {
             error(self->diag, self->filename, line, col, "Unexpected character");
             return TOK(T_ERROR);
     }
-
     #undef TOK
 }
-
-// struct ast_decl {
-//     struct ast_decl* decl;
-// };
 
 typedef struct ast_expr ast_expr;
 
@@ -159,6 +203,7 @@ struct ast_call_expr {
 
 enum literal_type {
     L_STRING,
+    L_INT,
 };
 
 struct ast_string {
@@ -169,6 +214,7 @@ struct ast_literal_expr {
     enum literal_type type;
     union {
         struct ast_string string;
+        long long integer;
     };
 };
 
@@ -176,10 +222,24 @@ struct ast_ident_expr {
     string_view name;
 };
 
+enum binop {
+    OP_PLUS,
+    OP_MINUS,
+    OP_MUL,
+    OP_DIV
+};
+
+struct ast_binary_expr {
+    enum binop op;
+    struct ast_expr* lhs;
+    struct ast_expr* rhs;
+};
+
 enum ast_expr_type {
     E_CALL,
     E_LITERAL,
     E_IDENT,
+    E_BINARY,
 };
 
 struct ast_expr {
@@ -188,6 +248,7 @@ struct ast_expr {
         struct ast_call_expr call;
         struct ast_literal_expr lit;
         struct ast_ident_expr ident;
+        struct ast_binary_expr binary;
     };
     struct ast_expr* next;
     size_t line, col;
@@ -247,6 +308,13 @@ static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     (*out)->file = self->lex_ctx.filename;
 
     switch (self->curr_token.kind) {
+        case T_INT: {
+            (*out)->type = E_LITERAL;
+            (*out)->lit.type = L_INT;
+            (*out)->lit.integer = self->curr_token.integer;
+            parse_advance(self);
+            return true;
+        }
         case T_IDENT: {
             (*out)->type = E_IDENT;
             (*out)->ident.name = self->curr_token.sv;
@@ -375,11 +443,110 @@ static bool parse_postfix(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
+// factor = postfix [("*" | "/" | "%") factor ] ;
+static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self || self->diag->errors) return false;
+    size_t line = self->curr_token.line;
+    size_t col = self->curr_token.col;
+
+    struct ast_expr* lhs = NULL;
+    struct ast_expr* rhs = NULL;
+    enum binop op = OP_MUL;
+
+    if (!parse_postfix(self, &lhs)) {
+        return false;
+    }
+
+    if (   self->curr_token.kind == T_STAR
+        || self->curr_token.kind == T_SLASH
+        // || self->curr_token.kind == T_PERCENT
+    ) {
+        op = self->curr_token.kind == T_STAR ? OP_MUL : OP_DIV;
+        parse_advance(self);
+        if (!parse_factor(self, &rhs)) {
+            return false;
+        }
+
+        struct ast_expr* bin = arena_alloc(self->arena, sizeof(struct ast_expr));
+        if (!bin) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "parse_factor: allocation failed"
+            );
+            return false;
+        }
+
+        bin->line = line;
+        bin->col = col;
+        bin->type = E_BINARY;
+        bin->binary.op = op;
+        bin->binary.lhs = lhs;
+        bin->binary.rhs = rhs;
+
+        *out = bin;
+        return true;
+    }
+
+    *out = lhs;
+    return true;
+}
+
+// term = factor [ ("+" | "-") term ] ;
+static bool parse_term(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self || self->diag->errors) return false;
+    size_t line = self->curr_token.line;
+    size_t col = self->curr_token.col;
+
+    struct ast_expr* lhs = NULL;
+    struct ast_expr* rhs = NULL;
+    enum binop op = OP_PLUS;
+
+    if (!parse_factor(self, &lhs)) {
+        return false;
+    }
+
+    if (self->curr_token.kind == T_PLUS || self->curr_token.kind == T_MINUS) {
+        op = self->curr_token.kind == T_MINUS ? OP_MINUS : OP_PLUS;
+        parse_advance(self);
+        if (!parse_term(self, &rhs)) {
+            return false;
+        }
+
+        struct ast_expr* bin = arena_alloc(self->arena, sizeof(struct ast_expr));
+        if (!bin) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "parse_term: allocation failed"
+            );
+            return false;
+        }
+
+        bin->line = line;
+        bin->col = col;
+        bin->type = E_BINARY;
+        bin->binary.op = op;
+        bin->binary.lhs = lhs;
+        bin->binary.rhs = rhs;
+
+        *out = bin;
+        return true;
+    }
+
+    *out = lhs;
+    return true;
+}
+
 // expr = postfix ;
 static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
 
-    if (!parse_postfix(self, out)) {
+    if (!parse_term(self, out)) {
         // error("parse_expr: parse_postfix returned NULL");
         return false;
     }
@@ -454,6 +621,22 @@ static void print_expr(struct ast_expr* expr, int depth) {
     }
 
     switch (expr->type) {
+        case E_BINARY: {
+            print_indent(depth);
+            printf("Binary(\n");
+            print_indent(depth+1);
+            printf("op: %d\n", expr->binary.op);
+            print_indent(depth+1);
+            printf("lhs:\n");
+            print_expr(expr->binary.lhs, depth + 2);
+            if (expr->binary.rhs) {
+                print_indent(depth+1);
+                printf("rhs:\n");
+                print_expr(expr->binary.rhs, depth + 2);
+            }
+            print_indent(depth);
+            printf(")\n");
+        } break;
         case E_IDENT: {
             print_indent(depth);
             printf("Ident(");
@@ -467,6 +650,8 @@ static void print_expr(struct ast_expr* expr, int depth) {
                 printf("String(\"");
                 print_sv(expr->lit.string.string);
                 printf("\")\n");
+            } else if (expr->lit.type == L_INT) {
+                printf("Int(%lld)\n", expr->lit.integer);
             } else {
                 printf("Literal(?)\n");
             }
@@ -537,6 +722,7 @@ enum valuetype {
     V_NIL,
     V_STRING,
     V_BUILTIN,
+    V_INT,
 };
 
 struct value {
@@ -544,6 +730,7 @@ struct value {
     union {
         string_view string;
         builtin builtin;
+        long long integer;
     };
     // ref count in future
 };
@@ -587,6 +774,28 @@ static bool env_add(struct eval_ctx* ctx, struct eval_env* env, string_view name
     return true;
 }
 
+typedef bool (*f_binop)(struct eval_ctx* ctx, value* a, value* b, value* out);
+
+static bool binop_add(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    if (a->type != V_INT || b->type != V_INT) {
+        error(
+            &ctx->diag,
+            NULL, 0, 0,
+            "unsupported operation between two types"
+        );
+        return false;
+    }
+    *out = (value) {
+        .type = V_INT,
+        .integer = a->integer + b->integer,
+    };
+    return true;
+}
+
+f_binop binop_functions[] = {
+    [OP_PLUS] = binop_add,
+};
+
 static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* out) {
     if (!ctx || !expr) {
         *out = (value) {.type = V_NIL};
@@ -594,12 +803,30 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
     }
 
     switch (expr->type) {
+        case E_BINARY: {
+            value lhs;
+            value rhs;
+            if (!evaluate_expr(ctx, expr->binary.lhs, &lhs) || !evaluate_expr(ctx, expr->binary.rhs, &rhs)) {
+                return false;
+            }
+            if (!binop_functions[expr->binary.op](ctx, &lhs, &rhs, out)) {
+                return false;
+            }
+            return true;
+        }
         case E_LITERAL: {
             switch (expr->lit.type) {
                 case L_STRING: {
                     *out = (value){
                         .type = V_STRING,
                         .string = expr->lit.string.string,
+                    };
+                    return true;
+                }
+                case L_INT: {
+                    *out = (value){
+                        .type = V_INT,
+                        .integer = expr->lit.integer,
                     };
                     return true;
                 }
@@ -701,6 +928,9 @@ bool println(struct eval_ctx* ctx, int argc, value* argv, value* out) {
             case V_STRING: {
                 printf("%.*s", (int)argv[i].string.len, argv[i].string.start);
             } break;
+            case V_INT: {
+                printf("%lld", argv[i].integer);
+            } break;
             default:
                 break;
         }
@@ -739,6 +969,13 @@ int main(int argc, char** argv) {
 
 
     struct diag diag = {0};
+
+    // struct lex_ctx lexer = {0};
+    // lex_init(&lexer, argv[1], text, size, &diag);
+    // token tok = {0};
+    // while ((tok = lex_next_token(&lexer)).kind != T_EOF && tok.kind != T_ERROR) {
+    //     printf("%d |    %.*s\n", tok.kind, tok.sv.len, tok.sv.start);
+    // }
 
     struct parse_ctx parse = {0};
     parse_init(&parse, argv[1], text, size, arena, &diag);

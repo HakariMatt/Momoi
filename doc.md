@@ -15,12 +15,9 @@ shift = term { ("<<" | ">>")  term } ;
 
 
 term = factor [ ("+" | "-") term ] ;
-factor = postfix [("*" | "/" | "%") factor ] ;
+factor = unary [("*" | "/" | "%") factor ] ;
 
-
-//also postponed
 unary = ("-" | "!" | "~") unary | postfix ;
-
 
 postfix = primary { call } ;
 primary = IDENT | LITERAL | "(" expr ")" ;

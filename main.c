@@ -328,6 +328,23 @@ static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
             parse_advance(self);
             return true;
         }
+        case T_LPAREN: {
+            parse_advance(self); // skip '('
+            if (!parse_expr(self, out)) {
+                return false;
+            }
+            if (!parse_match(self, T_RPAREN)) {
+                error(
+                    self->diag,
+                    self->lex_ctx.filename,
+                    self->curr_token.line,
+                    self->curr_token.col,
+                    "expected `)`."
+                );
+                return false;
+            }
+            return true;
+        }
         default: {
             error(
                 self->diag,
@@ -792,8 +809,59 @@ static bool binop_add(struct eval_ctx* ctx, value* a, value* b, value* out) {
     return true;
 }
 
+static bool binop_sub(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    if (a->type != V_INT || b->type != V_INT) {
+        error(
+            &ctx->diag,
+            NULL, 0, 0,
+            "unsupported operation between two types"
+        );
+        return false;
+    }
+    *out = (value) {
+        .type = V_INT,
+        .integer = a->integer - b->integer,
+    };
+    return true;
+}
+
+static bool binop_mul(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    if (a->type != V_INT || b->type != V_INT) {
+        error(
+            &ctx->diag,
+            NULL, 0, 0,
+            "unsupported operation between two types"
+        );
+        return false;
+    }
+    *out = (value) {
+        .type = V_INT,
+        .integer = a->integer * b->integer,
+    };
+    return true;
+}
+
+static bool binop_div(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    if (a->type != V_INT || b->type != V_INT) {
+        error(
+            &ctx->diag,
+            NULL, 0, 0,
+            "unsupported operation between two types"
+        );
+        return false;
+    }
+    *out = (value) {
+        .type = V_INT,
+        .integer = a->integer / b->integer, // only integer division for now
+    };
+    return true;
+}
+
 f_binop binop_functions[] = {
     [OP_PLUS] = binop_add,
+    [OP_MINUS] = binop_sub,
+    [OP_MUL] = binop_mul,
+    [OP_DIV] = binop_div,
 };
 
 static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* out) {

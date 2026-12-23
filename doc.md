@@ -23,7 +23,7 @@ unary = ("-" | "!" | "~") unary | postfix ;
 
 
 postfix = primary { call } ;
-primary = IDENT | LITERAL ;
+primary = IDENT | LITERAL | "(" expr ")" ;
 call = "(" [arg_list] ")" ;
 arg_list = arg {"," arg} ;
 arg = expr ;

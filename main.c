@@ -13,6 +13,9 @@ struct diag {
 };
 
 enum tokenkind {
+    T_TRUE,
+    T_FALSE,
+    T_NIL,
     T_INT,
     T_IDENT,
     T_LPAREN,
@@ -120,7 +123,14 @@ static token lex_next_token(struct lex_ctx* self) {
         while (isalnum(self->curr_char) || self->curr_char == '_') {
             lex_advance(self);
         }
-        return TOK(T_IDENT);
+        if (strncmp(self->source + start, "true", self->pos - start - 1) == 0)
+            return TOK(T_TRUE);
+        else if (strncmp(self->source + start, "false", self->pos - start - 1) == 0)
+            return TOK(T_FALSE);
+        else if (strncmp(self->source + start, "nil", self->pos - start - 1) == 0)
+            return TOK(T_NIL);
+        else
+            return TOK(T_IDENT);
     }
 
     if (isdigit(self->curr_char)) {
@@ -212,6 +222,8 @@ struct ast_call_expr {
 enum literal_type {
     L_STRING,
     L_INT,
+    L_BOOL,
+    L_NIL,
 };
 
 struct ast_string {
@@ -223,6 +235,7 @@ struct ast_literal_expr {
     union {
         struct ast_string string;
         long long integer;
+        bool boolean;
     };
 };
 
@@ -317,6 +330,20 @@ static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     (*out)->file = self->lex_ctx.filename;
 
     switch (self->curr_token.kind) {
+        case T_FALSE:
+        case T_TRUE: {
+            (*out)->type = E_LITERAL;
+            (*out)->lit.type = L_BOOL;
+            (*out)->lit.boolean = self->curr_token.kind == T_TRUE;
+            parse_advance(self);
+            return true;
+        }
+        case T_NIL: {
+            (*out)->type = E_LITERAL;
+            (*out)->lit.type = L_NIL;
+            parse_advance(self);
+            return true;
+        }
         case T_INT: {
             (*out)->type = E_LITERAL;
             (*out)->lit.type = L_INT;
@@ -744,6 +771,10 @@ static void print_expr(struct ast_expr* expr, int depth) {
                 printf("\")\n");
             } else if (expr->lit.type == L_INT) {
                 printf("Int(%lld)\n", expr->lit.integer);
+            } else if (expr->lit.type == L_BOOL) {
+                printf("Bool(%s)\n", expr->lit.boolean ? "true" : "false");
+            } else if (expr->lit.type == L_NIL) {
+                printf("Nil()\n");
             } else {
                 printf("Literal(?)\n");
             }
@@ -815,14 +846,16 @@ enum valuetype {
     V_STRING,
     V_BUILTIN,
     V_INT,
+    V_BOOL,
 };
 
 struct value {
-    enum valuetype type;
+    enum valuetype  type;
     union {
         string_view string;
-        builtin builtin;
-        long long integer;
+        builtin     builtin;
+        long long   integer;
+        bool        boolean;
     };
     // ref count in future
 };
@@ -866,10 +899,31 @@ static bool env_add(struct eval_ctx* ctx, struct eval_env* env, string_view name
     return true;
 }
 
+
+static bool value_to_boolean(value v, value* out) {
+    if (!out) return false;
+
+    #define TRUE  (value) {.type = V_BOOL, .boolean = true}
+    #define FALSE (value) {.type = V_BOOL, .boolean = false}
+
+    switch (v.type) {
+        case V_BOOL: *out = v; return true;
+        case V_BUILTIN: *out = TRUE; return true;
+        case V_INT: *out = v.integer == 0 ? FALSE : TRUE; return true;
+        case V_NIL: *out = FALSE; return true;
+        case V_STRING: *out = v.string.len == 0 ? FALSE : TRUE; return true;
+        default: return false;
+    }
+
+    #undef TRUE
+    #undef FALSE
+}
+
+
 typedef bool (*f_binop)(struct eval_ctx* ctx, value* a, value* b, value* out);
 typedef bool  (*f_unop)(struct eval_ctx* ctx, value* a, value* out);
 
-bool  unop_neg(struct eval_ctx* ctx, value* a, value* out) {
+static bool unop_neg(struct eval_ctx* ctx, value* a, value* out) {
     if (a->type != V_INT) {
         error(
             &ctx->diag,
@@ -885,13 +939,15 @@ bool  unop_neg(struct eval_ctx* ctx, value* a, value* out) {
     return true;
 }
 
-bool  unop_not(struct eval_ctx* ctx, value* a, value* out) {
-    // there should be a function like 'to bool' to convert
-    // runtime value to boolean and then negate it here.
-    return false;
+static bool unop_not(struct eval_ctx* ctx, value* a, value* out) {
+    value v = {0};
+    if (!value_to_boolean(*a, &v)) return false;
+    v.boolean = !v.boolean;
+    *out = v;
+    return true;
 }
 
-bool  unop_bit_neg(struct eval_ctx* ctx, value* a, value* out) {
+static bool unop_bit_neg(struct eval_ctx* ctx, value* a, value* out) {
     if (a->type != V_INT) {
         error(
             &ctx->diag,
@@ -1028,6 +1084,19 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
                     };
                     return true;
                 }
+                case L_BOOL: {
+                    *out = (value){
+                        .type = V_BOOL,
+                        .boolean = expr->lit.boolean,
+                    };
+                    return true;
+                }
+                case L_NIL: {
+                    *out = (value){
+                        .type = V_NIL,
+                    };
+                    return true;
+                }
                 default: {
                     *out = (value) {.type = V_NIL};
                     return false;
@@ -1124,6 +1193,12 @@ bool println(struct eval_ctx* ctx, int argc, value* argv, value* out) {
             } break;
             case V_INT: {
                 printf("%lld", argv[i].integer);
+            } break;
+            case V_BOOL: {
+                printf("%s", argv[i].boolean ? "true" : "false");
+            } break;
+            case V_NIL: {
+                printf("(nil)");
             } break;
             default:
                 break;

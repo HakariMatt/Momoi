@@ -14,8 +14,8 @@ relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
 shift = term { ("<<" | ">>")  term } ;
 
 
-term = factor [ ("+" | "-") term ] ;
-factor = unary [("*" | "/" | "%") factor ] ;
+term = factor { ("+" | "-") factor } ;
+factor = unary {("*" | "/" | "%") unary } ;
 
 unary = ("-" | "!" | "~") unary | postfix ;
 

@@ -529,29 +529,28 @@ static bool parse_unary(struct parse_ctx* self, struct ast_expr** out) {
      return true;
 }
 
-// factor = postfix [("*" | "/" | "%") factor ] ;
+// factor = unary {("*" | "/" | "%") unary } ;
 static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
     size_t line = self->curr_token.line;
     size_t col = self->curr_token.col;
 
     struct ast_expr* lhs = NULL;
-    struct ast_expr* rhs = NULL;
     enum binop op = BOP_MUL;
 
     if (!parse_unary(self, &lhs)) {
         return false;
     }
 
-    if (   self->curr_token.kind == T_STAR
+    while (   self->curr_token.kind == T_STAR
         || self->curr_token.kind == T_SLASH
         // || self->curr_token.kind == T_PERCENT
     ) {
         op = self->curr_token.kind == T_STAR ? BOP_MUL : BOP_DIV;
         parse_advance(self);
-        if (!parse_factor(self, &rhs)) {
-            return false;
-        }
+
+        struct ast_expr* rhs = NULL;
+        if (!parse_unary(self, &rhs)) return false;
 
         struct ast_expr* bin = arena_alloc(self->arena, sizeof(struct ast_expr));
         if (!bin) {
@@ -572,34 +571,31 @@ static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
         bin->binary.lhs = lhs;
         bin->binary.rhs = rhs;
 
-        *out = bin;
-        return true;
+        lhs = bin;
     }
 
     *out = lhs;
     return true;
 }
 
-// term = factor [ ("+" | "-") term ] ;
+
+// term = factor { ("+" | "-") factor } ;
 static bool parse_term(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
     size_t line = self->curr_token.line;
     size_t col = self->curr_token.col;
 
     struct ast_expr* lhs = NULL;
-    struct ast_expr* rhs = NULL;
     enum binop op = BOP_PLUS;
 
-    if (!parse_factor(self, &lhs)) {
-        return false;
-    }
+    if (!parse_factor(self, &lhs)) return false;
 
-    if (self->curr_token.kind == T_PLUS || self->curr_token.kind == T_MINUS) {
+    while (self->curr_token.kind == T_PLUS || self->curr_token.kind == T_MINUS) {
         op = self->curr_token.kind == T_MINUS ? BOP_MINUS : BOP_PLUS;
         parse_advance(self);
-        if (!parse_term(self, &rhs)) {
-            return false;
-        }
+
+        struct ast_expr* rhs = NULL;
+        if (!parse_factor(self, &rhs)) return false;
 
         struct ast_expr* bin = arena_alloc(self->arena, sizeof(struct ast_expr));
         if (!bin) {
@@ -620,8 +616,7 @@ static bool parse_term(struct parse_ctx* self, struct ast_expr** out) {
         bin->binary.lhs = lhs;
         bin->binary.rhs = rhs;
 
-        *out = bin;
-        return true;
+        lhs = bin;
     }
 
     *out = lhs;
@@ -1217,7 +1212,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    print_module(module);
+    // print_module(module);
 
     struct eval_env env = {0};
     struct eval_ctx ctx = {

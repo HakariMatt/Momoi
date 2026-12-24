@@ -1,8 +1,8 @@
 ```
 module = { statement } ;
 
-statement = expr ";" // needs implementing
-expr = shift ;
+statement = expr ";" ; // needs implementing
+expr = equality ;
 
 // postponed
 logical_or = logical_and { "or" logical_and } ;
@@ -10,9 +10,9 @@ logical_and = bit_or { "and" bit_or } ;
 bit_or = bit_xor { "|" bit_xor } ;
 bit_xor = bit_and { "^" bit_and } ;
 bit_and = equality { "&" equality } ;
+
 equality = relational { ("==" | "!=") relational } ;
 relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
-
 shift = term { ("<<" | ">>")  term } ;
 term = factor { ("+" | "-") factor } ;
 factor = unary {("*" | "/" | "%") unary } ;

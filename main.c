@@ -31,6 +31,11 @@ enum tokenkind {
     T_LTLT,
     T_GT,
     T_GTGT,
+    T_LTEQ,
+    T_GTEQ,
+    T_EQ,
+    T_EQEQ,
+    T_BANGEQ,
     T_ERROR,
     T_EOF,
     T_DUMMY,
@@ -158,11 +163,22 @@ static token lex_next_token(struct lex_ctx* self) {
     }
 
     switch (self->curr_char) {
+        case '=':
+            lex_advance(self);
+            if (self->curr_char == '=') {
+                lex_advance(self);
+                return TOK(T_EQEQ);
+            } else {
+                return TOK(T_EQ);
+            }
         case '<':
             lex_advance(self);
             if (self->curr_char == '<') {
                 lex_advance(self);
                 return TOK(T_LTLT);
+            } else if (self->curr_char == '=') {
+                lex_advance(self);
+                return TOK(T_LTEQ);
             } else {
                 return TOK(T_LT);
             }
@@ -171,6 +187,9 @@ static token lex_next_token(struct lex_ctx* self) {
             if (self->curr_char == '>') {
                 lex_advance(self);
                 return TOK(T_GTGT);
+            } else if (self->curr_char == '=') {
+                lex_advance(self);
+                return TOK(T_GTEQ);
             } else {
                 return TOK(T_GT);
             }
@@ -188,6 +207,10 @@ static token lex_next_token(struct lex_ctx* self) {
             return TOK(T_SLASH);
         case '!':
             lex_advance(self);
+            if (self->curr_char == '=') {
+                lex_advance(self);
+                return TOK(T_BANGEQ);
+            }
             return TOK(T_BANG);
         case '~':
             lex_advance(self);
@@ -262,7 +285,12 @@ struct ast_ident_expr {
     string_view name;
 };
 
-enum binop { BOP_PLUS, BOP_MINUS, BOP_MUL, BOP_DIV, BOP_LSH, BOP_RSH, BOP_COUNT };
+enum binop {
+    BOP_PLUS, BOP_MINUS, BOP_MUL, BOP_DIV,
+    BOP_LSH,  BOP_RSH,   BOP_LT,  BOP_GT,
+    BOP_LEQ,  BOP_GEQ,   BOP_EQ,  BOP_NEQ,
+    BOP_COUNT
+};
 struct ast_binary_expr {
     enum binop op;
     struct ast_expr* lhs;
@@ -666,11 +694,33 @@ static bool parse_shift(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
+// relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
+static bool parse_relational(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_LT, BOP_LT}, {T_GT, BOP_GT}, {T_LTEQ, BOP_LEQ}, {T_GTEQ, BOP_GEQ}};
+    if (!parse_binary(self, parse_shift, ops, 4, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
+// equality = relational { ("==" | "!=") relational } ;
+static bool parse_equality(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_EQEQ, BOP_EQ}, {T_BANGEQ, BOP_NEQ}};
+    if (!parse_binary(self, parse_relational, ops, 4, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
 // expr = postfix ;
 static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
 
-    if (!parse_shift(self, out)) {
+    if (!parse_equality(self, out)) {
         // error("parse_expr: parse_postfix returned NULL");
         return false;
     }
@@ -1011,7 +1061,7 @@ static bool binop_add(struct eval_ctx* ctx, value* a, value* b, value* out) {
 static bool binop_sub(struct eval_ctx* ctx, value* a, value* b, value* out) {
     enum valuetype t;
     if (!common_numeric_type(*a, *b, &t)) {
-        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `-`");
         return false;
     }
     if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer - b->integer };
@@ -1022,7 +1072,7 @@ static bool binop_sub(struct eval_ctx* ctx, value* a, value* b, value* out) {
 static bool binop_mul(struct eval_ctx* ctx, value* a, value* b, value* out) {
     enum valuetype t;
     if (!common_numeric_type(*a, *b, &t)) {
-        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `*`");
         return false;
     }
     if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer * b->integer };
@@ -1033,7 +1083,7 @@ static bool binop_mul(struct eval_ctx* ctx, value* a, value* b, value* out) {
 static bool binop_div(struct eval_ctx* ctx, value* a, value* b, value* out) {
     enum valuetype t;
     if (!common_numeric_type(*a, *b, &t)) {
-        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `/`");
         return false;
     }
     if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer / b->integer };
@@ -1044,7 +1094,7 @@ static bool binop_div(struct eval_ctx* ctx, value* a, value* b, value* out) {
 static bool binop_rsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
     enum valuetype t;
     if (!common_numeric_type(*a, *b, &t)) {
-        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `>>`");
         return false;
     }
     if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer >> b->integer };
@@ -1055,10 +1105,76 @@ static bool binop_rsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
 static bool binop_lsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
     enum valuetype t;
     if (!common_numeric_type(*a, *b, &t)) {
-        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `<<`");
         return false;
     }
     if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer << b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_lt(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `<`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_BOOL, .boolean = a->integer < b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_gt(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `>`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_BOOL, .boolean = a->integer > b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_geq(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `>=`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_BOOL, .boolean = a->integer >= b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_leq(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `<=`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_BOOL, .boolean = a->integer <= b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_eq(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `==`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_BOOL, .boolean = a->integer == b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_neq(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `!=`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_BOOL, .boolean = a->integer != b->integer };
     else return false;
     return true;
 }
@@ -1070,6 +1186,12 @@ f_binop binop_functions[] = {
     [BOP_DIV]   = binop_div,
     [BOP_RSH]   = binop_rsh,
     [BOP_LSH]   = binop_lsh,
+    [BOP_LT]    = binop_lt,
+    [BOP_LEQ]   = binop_leq,
+    [BOP_GT]    = binop_gt,
+    [BOP_GEQ]   = binop_geq,
+    [BOP_EQ]    = binop_eq,
+    [BOP_NEQ]   = binop_neq,
 };
 
 f_unop unop_functions[] = {

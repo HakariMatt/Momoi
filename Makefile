@@ -1,5 +1,5 @@
 CC=cc
-TARGET=atsuko
+TARGET=momoi
 SRC=main.c
 CFLAGS=-Wall -Wextra -std=c23
 
@@ -10,4 +10,4 @@ clean:
 	rm -f $(TARGET)
 
 run: $(TARGET)
-	./$(TARGET) main.atsk
+	./$(TARGET) main.mmi

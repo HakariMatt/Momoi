@@ -1,11 +1,9 @@
 #include <ctype.h>
 #include <errno.h>
-#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/errno.h>
 #include "arena.h"
 
 struct diag {
@@ -29,8 +27,13 @@ enum tokenkind {
     T_SLASH,
     T_BANG,
     T_TILDE,
+    T_LT,
+    T_LTLT,
+    T_GT,
+    T_GTGT,
     T_ERROR,
     T_EOF,
+    T_DUMMY,
 };
 
 typedef struct {
@@ -155,6 +158,22 @@ static token lex_next_token(struct lex_ctx* self) {
     }
 
     switch (self->curr_char) {
+        case '<':
+            lex_advance(self);
+            if (self->curr_char == '<') {
+                lex_advance(self);
+                return TOK(T_LTLT);
+            } else {
+                return TOK(T_LT);
+            }
+        case '>':
+            lex_advance(self);
+            if (self->curr_char == '>') {
+                lex_advance(self);
+                return TOK(T_GTGT);
+            } else {
+                return TOK(T_GT);
+            }
         case '+':
             lex_advance(self);
             return TOK(T_PLUS);
@@ -243,7 +262,7 @@ struct ast_ident_expr {
     string_view name;
 };
 
-enum binop { BOP_PLUS, BOP_MINUS, BOP_MUL, BOP_DIV };
+enum binop { BOP_PLUS, BOP_MINUS, BOP_MUL, BOP_DIV, BOP_LSH, BOP_RSH };
 struct ast_binary_expr {
     enum binop op;
     struct ast_expr* lhs;
@@ -556,28 +575,34 @@ static bool parse_unary(struct parse_ctx* self, struct ast_expr** out) {
      return true;
 }
 
-// factor = unary {("*" | "/" | "%") unary } ;
-static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
+typedef bool (subexpr)(struct parse_ctx*, struct ast_expr**);
+typedef struct { enum tokenkind t; enum binop b; } token_op_map;
+
+static bool op_lookup(enum tokenkind kind, token_op_map map[], size_t map_len, enum binop* op) {
+    for (size_t i = 0; i < map_len; i++) {
+        if (map[i].t == kind) {
+            if (op) *op = map[i].b;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool parse_binary(struct parse_ctx* self, subexpr parser, token_op_map map[], size_t map_len, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
     size_t line = self->curr_token.line;
     size_t col = self->curr_token.col;
 
     struct ast_expr* lhs = NULL;
-    enum binop op = BOP_MUL;
+    enum binop op = BOP_LSH;
 
-    if (!parse_unary(self, &lhs)) {
-        return false;
-    }
+    if (!parser(self, &lhs)) return false;
 
-    while (   self->curr_token.kind == T_STAR
-        || self->curr_token.kind == T_SLASH
-        // || self->curr_token.kind == T_PERCENT
-    ) {
-        op = self->curr_token.kind == T_STAR ? BOP_MUL : BOP_DIV;
+    while (op_lookup(self->curr_token.kind, map, map_len, &op)) {
         parse_advance(self);
 
         struct ast_expr* rhs = NULL;
-        if (!parse_unary(self, &rhs)) return false;
+        if (!parser(self, &rhs)) return false;
 
         struct ast_expr* bin = arena_alloc(self->arena, sizeof(struct ast_expr));
         if (!bin) {
@@ -586,7 +611,7 @@ static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
                 self->lex_ctx.filename,
                 self->curr_token.line,
                 self->curr_token.col,
-                "parse_factor: allocation failed"
+                "parse_binary: allocation failed"
             );
             return false;
         }
@@ -606,47 +631,38 @@ static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
 }
 
 
+// factor = unary {("*" | "/" | "%") unary } ;
+static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
+
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_STAR, BOP_MUL}, {T_SLASH, BOP_DIV}};
+    if (!parse_binary(self, parse_unary, ops, 2, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
+
 // term = factor { ("+" | "-") factor } ;
 static bool parse_term(struct parse_ctx* self, struct ast_expr** out) {
-    if (!self || self->diag->errors) return false;
-    size_t line = self->curr_token.line;
-    size_t col = self->curr_token.col;
-
-    struct ast_expr* lhs = NULL;
-    enum binop op = BOP_PLUS;
-
-    if (!parse_factor(self, &lhs)) return false;
-
-    while (self->curr_token.kind == T_PLUS || self->curr_token.kind == T_MINUS) {
-        op = self->curr_token.kind == T_MINUS ? BOP_MINUS : BOP_PLUS;
-        parse_advance(self);
-
-        struct ast_expr* rhs = NULL;
-        if (!parse_factor(self, &rhs)) return false;
-
-        struct ast_expr* bin = arena_alloc(self->arena, sizeof(struct ast_expr));
-        if (!bin) {
-            error(
-                self->diag,
-                self->lex_ctx.filename,
-                self->curr_token.line,
-                self->curr_token.col,
-                "parse_term: allocation failed"
-            );
-            return false;
-        }
-
-        bin->line = line;
-        bin->col = col;
-        bin->type = E_BINARY;
-        bin->binary.op = op;
-        bin->binary.lhs = lhs;
-        bin->binary.rhs = rhs;
-
-        lhs = bin;
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_PLUS, BOP_PLUS}, {T_MINUS, BOP_MINUS}};
+    if (!parse_binary(self, parse_factor, ops, 2, &expr)) {
+        return false;
     }
+    *out = expr;
+    return true;
+}
 
-    *out = lhs;
+// shift = term { ("<<" | ">>")  term } ;
+static bool parse_shift(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_LTLT, BOP_LSH}, {T_GTGT, BOP_RSH}};
+    if (!parse_binary(self, parse_term, ops, 2, &expr)) {
+        return false;
+    }
+    *out = expr;
     return true;
 }
 
@@ -654,7 +670,7 @@ static bool parse_term(struct parse_ctx* self, struct ast_expr** out) {
 static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
 
-    if (!parse_term(self, out)) {
+    if (!parse_shift(self, out)) {
         // error("parse_expr: parse_postfix returned NULL");
         return false;
     }
@@ -1027,11 +1043,45 @@ static bool binop_div(struct eval_ctx* ctx, value* a, value* b, value* out) {
     return true;
 }
 
+static bool binop_rsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    if (a->type != V_INT || b->type != V_INT) {
+        error(
+            &ctx->diag,
+            NULL, 0, 0,
+            "unsupported operation between two types"
+        );
+        return false;
+    }
+    *out = (value) {
+        .type = V_INT,
+        .integer = a->integer >> b->integer,
+    };
+    return true;
+}
+
+static bool binop_lsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    if (a->type != V_INT || b->type != V_INT) {
+        error(
+            &ctx->diag,
+            NULL, 0, 0,
+            "unsupported operation between two types"
+        );
+        return false;
+    }
+    *out = (value) {
+        .type = V_INT,
+        .integer = a->integer << b->integer,
+    };
+    return true;
+}
+
 f_binop binop_functions[] = {
     [BOP_PLUS]  = binop_add,
     [BOP_MINUS] = binop_sub,
     [BOP_MUL]   = binop_mul,
     [BOP_DIV]   = binop_div,
+    [BOP_RSH]   = binop_rsh,
+    [BOP_LSH]   = binop_lsh,
 };
 
 f_unop unop_functions[] = {

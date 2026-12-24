@@ -1,1 +1,1 @@
-println(nil)
+println(256<<1)

@@ -1,7 +1,7 @@
 ```
 module = { expr } ;
 
-expr = term ;
+expr = shift ;
 
 // postponed
 logical_or = logical_and { "or" logical_and } ;
@@ -11,14 +11,11 @@ bit_xor = bit_and { "^" bit_and } ;
 bit_and = equality { "&" equality } ;
 equality = relational { ("==" | "!=") relational } ;
 relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
+
 shift = term { ("<<" | ">>")  term } ;
-
-
 term = factor { ("+" | "-") factor } ;
 factor = unary {("*" | "/" | "%") unary } ;
-
 unary = ("-" | "!" | "~") unary | postfix ;
-
 postfix = primary { call } ;
 primary = IDENT | LITERAL | "(" expr ")" ;
 call = "(" [arg_list] ")" ;

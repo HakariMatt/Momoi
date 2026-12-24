@@ -262,7 +262,7 @@ struct ast_ident_expr {
     string_view name;
 };
 
-enum binop { BOP_PLUS, BOP_MINUS, BOP_MUL, BOP_DIV, BOP_LSH, BOP_RSH };
+enum binop { BOP_PLUS, BOP_MINUS, BOP_MUL, BOP_DIV, BOP_LSH, BOP_RSH, BOP_COUNT };
 struct ast_binary_expr {
     enum binop op;
     struct ast_expr* lhs;
@@ -846,6 +846,9 @@ struct eval_ctx {
     arena_t* arena;
     struct eval_env* global_env;
     struct diag diag;
+    size_t curr_line;
+    size_t curr_col;
+    char* curr_file;
 };
 
 typedef struct value value;
@@ -863,6 +866,7 @@ enum valuetype {
     V_BUILTIN,
     V_INT,
     V_BOOL,
+    V_COUNT
 };
 
 struct value {
@@ -935,143 +939,127 @@ static bool value_to_boolean(value v, value* out) {
     #undef FALSE
 }
 
+static bool value_to_number(value v, value* out) {
+    if (!out) return false;
+
+    switch (v.type) {
+        case V_BOOL: *out = (value){.type = V_INT, .integer = v.boolean}; return true;
+        case V_INT: *out = v; return true;
+        default: return false;
+    }
+}
+
+static bool common_numeric_type(value a, value b, enum valuetype* out) {
+    if (!out) return false;
+
+    value va, vb;
+    if (!value_to_number(a, &va) || !value_to_number(b, &vb)) return false;
+
+    *out = V_INT;   // when adding float, gonna need to add a check if any one of them is float
+                    // and if yes then return float, else return int
+    return true;
+}
+
 
 typedef bool (*f_binop)(struct eval_ctx* ctx, value* a, value* b, value* out);
 typedef bool  (*f_unop)(struct eval_ctx* ctx, value* a, value* out);
 
 static bool unop_neg(struct eval_ctx* ctx, value* a, value* out) {
-    if (a->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation for the type"
-        );
+    value v;
+    if (!value_to_number(*a, &v)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "not a numeric value");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = -a->integer,
-    };
+    if (v.type == V_INT) *out = (value) { .type = V_INT, .integer = -v.integer };
+    else{ *out = (value) { .type = V_NIL }; return false; }
     return true;
 }
 
 static bool unop_not(struct eval_ctx* ctx, value* a, value* out) {
     value v = {0};
-    if (!value_to_boolean(*a, &v)) return false;
+    if (!value_to_boolean(*a, &v)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type");
+        return false;
+    }
     v.boolean = !v.boolean;
     *out = v;
     return true;
 }
 
 static bool unop_bit_neg(struct eval_ctx* ctx, value* a, value* out) {
-    if (a->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation for the type"
-        );
+    value v;
+    if (!value_to_number(*a, &v)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "not a numeric value");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = ~a->integer,
-    };
+    if (v.type == V_INT) *out = (value) { .type = V_INT, .integer = ~v.integer };
+    else return false;
     return true;
 }
 
 static bool binop_add(struct eval_ctx* ctx, value* a, value* b, value* out) {
-    if (a->type != V_INT || b->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation between two types"
-        );
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = a->integer + b->integer,
-    };
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer + b->integer };
+    else return false;
     return true;
 }
 
 static bool binop_sub(struct eval_ctx* ctx, value* a, value* b, value* out) {
-    if (a->type != V_INT || b->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation between two types"
-        );
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = a->integer - b->integer,
-    };
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer - b->integer };
+    else return false;
     return true;
 }
 
 static bool binop_mul(struct eval_ctx* ctx, value* a, value* b, value* out) {
-    if (a->type != V_INT || b->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation between two types"
-        );
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = a->integer * b->integer,
-    };
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer * b->integer };
+    else return false;
     return true;
 }
 
 static bool binop_div(struct eval_ctx* ctx, value* a, value* b, value* out) {
-    if (a->type != V_INT || b->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation between two types"
-        );
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = a->integer / b->integer, // only integer division for now
-    };
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer / b->integer };
+    else return false;
     return true;
 }
 
 static bool binop_rsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
-    if (a->type != V_INT || b->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation between two types"
-        );
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = a->integer >> b->integer,
-    };
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer >> b->integer };
+    else return false;
     return true;
 }
 
 static bool binop_lsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
-    if (a->type != V_INT || b->type != V_INT) {
-        error(
-            &ctx->diag,
-            NULL, 0, 0,
-            "unsupported operation between two types"
-        );
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `+`");
         return false;
     }
-    *out = (value) {
-        .type = V_INT,
-        .integer = a->integer << b->integer,
-    };
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer << b->integer };
+    else return false;
     return true;
 }
 
@@ -1095,6 +1083,10 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
         *out = (value) {.type = V_NIL};
         return false;
     }
+
+    ctx->curr_file = expr->file;
+    ctx->curr_line = expr->line;
+    ctx->curr_col = expr->col;
 
     switch (expr->type) {
         case E_UNARY: {

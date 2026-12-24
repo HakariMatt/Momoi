@@ -1,6 +1,7 @@
 ```
-module = { expr } ;
+module = { statement } ;
 
+statement = expr ";" // needs implementing
 expr = shift ;
 
 // postponed

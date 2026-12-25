@@ -18,7 +18,7 @@ enum tokenkind {
     T_TILDE,     T_LT,     T_LTLT,   T_GT,        T_GTGT,
     T_LTEQ,      T_GTEQ,   T_EQ,     T_EQEQ,      T_BANGEQ,
     T_AMPERSAND, T_CARET,  T_BAR,    T_AND,       T_OR,
-    T_ERROR,     T_EOF,
+    T_LBRACE,    T_RBRACE, T_ERROR,  T_EOF,
 };
 
 typedef struct {
@@ -160,6 +160,12 @@ static token lex_next_token(struct lex_ctx* self) {
     }
 
     switch (self->curr_char) {
+        case '{':
+            lex_advance(self);
+            return TOK(T_LBRACE);
+        case '}':
+            lex_advance(self);
+            return TOK(T_RBRACE);
         case '^':
             lex_advance(self);
             return TOK(T_CARET);
@@ -315,6 +321,10 @@ struct ast_ass_expr {
     struct ast_expr* value;
 };
 
+struct ast_block_expr {
+    struct ast_expr* exprs;
+};
+
 enum ast_expr_type {
     E_CALL,
     E_LITERAL,
@@ -322,6 +332,7 @@ enum ast_expr_type {
     E_BINARY,
     E_UNARY,
     E_ASS,
+    E_BLOCK,
 };
 
 struct ast_expr {
@@ -333,6 +344,7 @@ struct ast_expr {
         struct ast_binary_expr binary;
         struct ast_unary_expr unary;
         struct ast_ass_expr ass;
+        struct ast_block_expr block;
     };
     struct ast_expr* next;
     size_t line, col;
@@ -351,6 +363,7 @@ struct parse_ctx {
 };
 
 static bool parse_expr(struct parse_ctx* self, struct ast_expr** out);
+static bool parse_statement(struct parse_ctx* self, struct ast_expr** out);
 
 static void parse_advance(struct parse_ctx* self) {
     if (!self) return;
@@ -364,6 +377,62 @@ static bool parse_match(struct parse_ctx* self, enum tokenkind kind) {
         return true;
     }
     return false;
+}
+
+static bool parse_block(struct parse_ctx* self, struct ast_expr** out) {
+    size_t line = self->curr_token.line;
+    size_t col = self->curr_token.col;
+    parse_advance(self);
+
+    *out = arena_alloc(self->arena, sizeof(struct ast_expr));
+    if (!(*out)) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_block: allocation failed."
+        );
+        return false;
+    }
+
+    struct ast_expr* last = NULL;
+
+    while (self->curr_token.kind != T_RBRACE) {
+        if (self->diag->errors) return false;
+        if (self->curr_token.kind == T_EOF) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "expected `}`."
+            );
+            return false;
+        }
+
+        struct ast_expr* expr = NULL;
+        if (!parse_statement(self, &expr)) {
+            // error("parse_module: expr allocation failed");
+            return false;
+        }
+
+        if (!(*out)->block.exprs)
+            (*out)->block.exprs = expr;
+        else
+            last->next = expr;
+
+        last = expr;
+    }
+
+    (*out)->file = self->lex_ctx.filename;
+    (*out)->line = line;
+    (*out)->col = col;
+    (*out)->type = E_BLOCK;
+
+    parse_advance(self);
+
+    return true;
 }
 
 // primary = IDENT | LITERAL ;
@@ -391,6 +460,10 @@ static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     (*out)->file = self->lex_ctx.filename;
 
     switch (self->curr_token.kind) {
+        case T_LBRACE: {
+            if (!parse_block(self, out)) return false;
+            return true;
+        } break;
         case T_FALSE:
         case T_TRUE: {
             (*out)->type = E_LITERAL;
@@ -614,7 +687,7 @@ static bool parse_unary(struct parse_ctx* self, struct ast_expr** out) {
     if (!parse_postfix(self, out))
         return false;
     else
-     return true;
+        return true;
 }
 
 typedef bool (subexpr)(struct parse_ctx*, struct ast_expr**);
@@ -909,7 +982,7 @@ static void parse_init(struct parse_ctx* self, char* filename, char* source, siz
 
 static void print_indent(int depth) {
     for (int i = 0; i < depth; i++)
-        printf("  ");
+        printf("\033[38;2;64;64;64m|   \033[0m");
 }
 
 static void print_sv(string_view sv) {
@@ -924,6 +997,15 @@ static void print_expr(struct ast_expr* expr, int depth) {
     }
 
     switch (expr->type) {
+        case E_BLOCK: {
+            print_indent(depth);
+            printf("Block {\n");
+            for (struct ast_expr* e = expr->block.exprs; e; e = e->next) {
+                print_expr(e, depth+1);
+            }
+            print_indent(depth);
+            printf("}\n");
+        } break;
         case E_ASS: {
             print_indent(depth);
             printf("Assignment(\n");
@@ -1035,7 +1117,7 @@ struct eval_env {
 
 struct eval_ctx {
     arena_t* arena;
-    struct eval_env* global_env;
+    struct eval_env* env;
     struct diag diag;
     size_t curr_line;
     size_t curr_col;
@@ -1071,14 +1153,48 @@ struct value {
     // ref count in future
 };
 
-static bool env_search(struct eval_env* env, string_view name, value** out) {
-    if (!env) return false;
+static bool env_create(struct eval_ctx* ctx) {
+    if (!ctx) return false;
 
-    for (struct binding* bind = env->bindings; bind; bind = bind->next) {
-        if (name.len != bind->name.len) continue;
-        if (strncmp(bind->name.start, name.start, name.len) == 0) {
-            *out = bind->value;
-            return true;
+    struct eval_env* env = arena_alloc(ctx->arena, sizeof(struct eval_env));
+    if (!env) {
+        error(
+            &ctx->diag,
+            ctx->curr_file,
+            ctx->curr_line,
+            ctx->curr_col,
+            "env_create: allocation failed"
+        );
+        return false;
+    }
+
+    env->parent = ctx->env;
+    ctx->env = env;
+    return true;
+}
+
+static bool env_pop(struct eval_ctx* ctx) {
+    if (!ctx) return false;
+
+    // because environments live in one arena
+    // and this arena lives during the whole
+    // evaluation, it is gonna leak memory like crazy....
+
+    struct eval_env* env = ctx->env->parent;
+    ctx->env = env;
+    return true;
+}
+
+static bool env_search(struct eval_ctx* ctx, string_view name, value** out) {
+    if (!ctx) return false;
+
+    for (struct eval_env* env = ctx->env; env; env = env->parent) {
+        for (struct binding* bind = env->bindings; bind; bind = bind->next) {
+            if (name.len != bind->name.len) continue;
+            if (strncmp(bind->name.start, name.start, name.len) == 0) {
+                *out = bind->value;
+                return true;
+            }
         }
     }
 
@@ -1380,13 +1496,13 @@ static bool resolve_place(struct eval_ctx* ctx, struct ast_expr* target, value**
 
     if (target->type == E_IDENT) {
         value* v;
-        if (!env_search(ctx->global_env, target->ident.name, &v)) {
+        if (!env_search(ctx, target->ident.name, &v)) {
             v = arena_alloc(ctx->arena, sizeof(struct value));
             if (!v) {
                 error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "resolve_place: allocation failed");
                 return false;
             }
-            if (!env_add(ctx, ctx->global_env, target->ident.name, v)) {
+            if (!env_add(ctx, ctx->env, target->ident.name, v)) {
                 return false;
             }
         }
@@ -1424,6 +1540,33 @@ f_unop unop_functions[] = {
     [UOP_BIT_NEG] = unop_bit_neg,
 };
 
+static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* out);
+
+static bool evaluate_block(struct eval_ctx* ctx, struct ast_expr* expr, value* out) {
+    if (!ctx || !expr || !out) return false;
+
+    if (!expr->block.exprs) {
+        *out = (value) {
+            .type = V_NIL
+        };
+        return true;
+    }
+
+    if (!env_create(ctx)) return false;
+
+    value ret;
+    for (struct ast_expr* stmt = expr->block.exprs; stmt; stmt = stmt->next) {
+        if (!evaluate_expr(ctx, stmt, &ret)) {
+            return false;
+        }
+    }
+
+    if (!env_pop(ctx)) return false;
+
+    *out = ret;
+    return true;
+}
+
 static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* out) {
     if (!ctx || !expr) {
         *out = (value) {.type = V_NIL};
@@ -1435,6 +1578,12 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
     ctx->curr_col = expr->col;
 
     switch (expr->type) {
+        case E_BLOCK: {
+            value ret;
+            if (!evaluate_block(ctx, expr, &ret)) return false;
+            *out = ret;
+            return true;
+        }
         case E_ASS: {
             value* target = NULL;
             value value;
@@ -1505,7 +1654,7 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
         }
         case E_IDENT: {
             value* val;
-            if (!env_search(ctx->global_env, expr->ident.name, &val)) {
+            if (!env_search(ctx, expr->ident.name, &val)) {
                 error(
                     &ctx->diag,
                     expr->file,
@@ -1694,7 +1843,7 @@ int main(int argc, char** argv) {
     struct eval_env env = {0};
     struct eval_ctx ctx = {
         .arena = arena,
-        .global_env = &env,
+        .env = &env,
     };
     if (!register_builtins(&ctx, &env)) {
         arena_destroy(arena, true);

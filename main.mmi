@@ -1,4 +1,4 @@
-message = b = "Hello!";
+a = { g = 4; g; };
 
-println(message);
-println(b);
+println("a = ", a);
+println("g = ", g);

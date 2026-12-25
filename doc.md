@@ -1,10 +1,13 @@
 ```
-module = { statement } ;
+module = { complete_expr } ;
 
-statement = expr ";" ;
-expr = equality ;
-logical_and = bit_or { "and" bit_or } ;
+complete_expr = expr ";" ;
+expr = assignment ;
+
+assignment = logical_or ["=" assignment] ;
+
 logical_or = logical_and { "or" logical_and } ;
+logical_and = bit_or { "and" bit_or } ;
 bit_or = bit_xor { "|" bit_xor } ;
 bit_xor = bit_and { "^" bit_and } ;
 bit_and = equality { "&" equality } ;

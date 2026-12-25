@@ -105,20 +105,35 @@ static token lex_next_token(struct lex_ctx* self) {
             lex_advance(self);
         }
 
-        #define CMP(s) (strncmp(self->source + start, (s), self->pos - start - 1) == 0)
 
-        if (CMP("true"))
+        size_t len = self->pos - start;
+        char* buf = calloc(len, 1);
+        if (!buf) return TOK(T_ERROR);
+
+        strlcpy(buf, self->source + start, len);
+        buf[len-1] = '\0';
+
+        #define CMP(s) (strcmp(self->source + start, (s)) == 0)
+
+        if (CMP("true")) {
+            free(buf);
             return TOK(T_TRUE);
-        else if (CMP("false"))
+        } else if (CMP("false")) {
+            free(buf);
             return TOK(T_FALSE);
-        else if (CMP("nil"))
+        } else if (CMP("nil")) {
+            free(buf);
             return TOK(T_NIL);
-        else if (CMP("and"))
+        } else if (CMP("and")) {
+            free(buf);
             return TOK(T_AND);
-        else if (CMP("or"))
+        } else if (CMP("or")) {
+            free(buf);
             return TOK(T_OR);
-        else
+        } else {
+            free(buf);
             return TOK(T_IDENT);
+        }
 
         #undef CMP
     }
@@ -295,12 +310,18 @@ struct ast_unary_expr {
     struct ast_expr* operand;
 };
 
+struct ast_ass_expr {
+    struct ast_expr* target;
+    struct ast_expr* value;
+};
+
 enum ast_expr_type {
     E_CALL,
     E_LITERAL,
     E_IDENT,
     E_BINARY,
     E_UNARY,
+    E_ASS,
 };
 
 struct ast_expr {
@@ -311,6 +332,7 @@ struct ast_expr {
         struct ast_ident_expr ident;
         struct ast_binary_expr binary;
         struct ast_unary_expr unary;
+        struct ast_ass_expr ass;
     };
     struct ast_expr* next;
     size_t line, col;
@@ -763,11 +785,52 @@ static bool parse_log_or(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
+// assignment = logical_or ["=" assignment] ;
+static bool parse_assignment(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self || self->diag->errors) return false;
+    size_t line = self->curr_token.line;
+    size_t col = self->curr_token.col;
+
+    struct ast_expr* target = NULL;
+    if (!parse_log_or(self, &target)) return false;
+
+    if (self->curr_token.kind == T_EQ) {
+        parse_advance(self);
+
+        struct ast_expr* ass = arena_alloc(self->arena, sizeof(struct ast_expr));
+        if (!ass) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "parse_assignment: allocation failed"
+            );
+            return false;
+        }
+
+        struct ast_expr* value = NULL;
+        if (!parse_assignment(self, &value)) return false;
+
+        ass->file = self->lex_ctx.filename;
+        ass->line = line;
+        ass->col = col;
+        ass->type = E_ASS;
+        ass->ass.target = target;
+        ass->ass.value = value;
+        *out = ass;
+        return true;
+    }
+
+    *out = target;
+    return true;
+}
+
 // expr = logical_or ;
 static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
 
-    if (!parse_log_or(self, out)) {
+    if (!parse_assignment(self, out)) {
         // error("parse_expr: parse_postfix returned NULL");
         return false;
     }
@@ -861,6 +924,18 @@ static void print_expr(struct ast_expr* expr, int depth) {
     }
 
     switch (expr->type) {
+        case E_ASS: {
+            print_indent(depth);
+            printf("Assignment(\n");
+            print_indent(depth+1);
+            printf("target:\n");
+            print_expr(expr->ass.target, depth + 2);
+            print_indent(depth+1);
+            printf("value:\n");
+            print_expr(expr->ass.value, depth + 2);
+            print_indent(depth);
+            printf(")\n");
+        } break;
         case E_UNARY: {
             print_indent(depth);
             printf("Unary(\n");
@@ -996,17 +1071,18 @@ struct value {
     // ref count in future
 };
 
-static value* env_search( struct eval_env* env, string_view name) {
-    if (!env) return NULL;
+static bool env_search(struct eval_env* env, string_view name, value** out) {
+    if (!env) return false;
 
     for (struct binding* bind = env->bindings; bind; bind = bind->next) {
         if (name.len != bind->name.len) continue;
         if (strncmp(bind->name.start, name.start, name.len) == 0) {
-            return bind->value;
+            *out = bind->value;
+            return true;
         }
     }
 
-    return NULL;
+    return false;
 }
 
 static bool env_add(struct eval_ctx* ctx, struct eval_env* env, string_view name, value* value) {
@@ -1298,6 +1374,30 @@ static bool binop_log_or(struct eval_ctx* ctx, value* a, value* b, value* out) {
     return true;
 }
 
+
+static bool resolve_place(struct eval_ctx* ctx, struct ast_expr* target, value** out) {
+    if (!ctx || !target || !out) return false;
+
+    if (target->type == E_IDENT) {
+        value* v;
+        if (!env_search(ctx->global_env, target->ident.name, &v)) {
+            v = arena_alloc(ctx->arena, sizeof(struct value));
+            if (!v) {
+                error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "resolve_place: allocation failed");
+                return false;
+            }
+            if (!env_add(ctx, ctx->global_env, target->ident.name, v)) {
+                return false;
+            }
+        }
+        *out = v;
+        return true;
+    } else {
+        return false;
+    }
+}
+
+
 f_binop binop_functions[] = {
     [BOP_PLUS]    = binop_add,
     [BOP_MINUS]   = binop_sub,
@@ -1335,6 +1435,18 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
     ctx->curr_col = expr->col;
 
     switch (expr->type) {
+        case E_ASS: {
+            value* target = NULL;
+            value value;
+            if (!evaluate_expr(ctx, expr->ass.value, &value)) return false;
+            if (!resolve_place(ctx, expr->ass.target, &target)) {
+                error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "expression is not assignable");
+                return false;
+            }
+            *target = value;
+            *out = value;
+            return true;
+        }
         case E_UNARY: {
             value operand;
             if (!evaluate_expr(ctx, expr->unary.operand, &operand)) {
@@ -1392,8 +1504,8 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
             }
         }
         case E_IDENT: {
-            value* val = env_search(ctx->global_env, expr->ident.name);
-            if (!val) {
+            value* val;
+            if (!env_search(ctx->global_env, expr->ident.name, &val)) {
                 error(
                     &ctx->diag,
                     expr->file,
@@ -1575,7 +1687,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-
+    // print_module(module);
+    // arena_destroy(arena, true);
+    // return 0;
 
     struct eval_env env = {0};
     struct eval_ctx ctx = {
@@ -1587,12 +1701,12 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // for (struct binding* bind = env.bindings; bind; bind = bind->next) {
-    //     printf("%.*s | %d\n", (int)bind->name.len, bind->name.start, bind->value->type);
-    // }
 
     evaluate_module(&ctx, module);
 
+    // for (struct binding* bind = env.bindings; bind; bind = bind->next) {
+    //     printf("%.*s | %d\n", (int)bind->name.len, bind->name.start, bind->value->type);
+    // }
     arena_destroy(arena, true);
     return 0;
 }

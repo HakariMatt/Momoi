@@ -3,7 +3,6 @@ module = { statement } ;
 
 statement = expr ";" ;
 expr = equality ;
-
 logical_and = bit_or { "and" bit_or } ;
 logical_or = logical_and { "or" logical_and } ;
 bit_or = bit_xor { "|" bit_xor } ;

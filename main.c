@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "arena.h"
 
 struct diag {
@@ -11,38 +12,13 @@ struct diag {
 };
 
 enum tokenkind {
-    T_TRUE,
-    T_FALSE,
-    T_NIL,
-    T_INT,
-    T_IDENT,
-    T_LPAREN,
-    T_RPAREN,
-    T_STRING,
-    T_SEMICOLON,
-    T_COMMA,
-    T_PLUS,
-    T_MINUS,
-    T_STAR,
-    T_SLASH,
-    T_BANG,
-    T_TILDE,
-    T_LT,
-    T_LTLT,
-    T_GT,
-    T_GTGT,
-    T_LTEQ,
-    T_GTEQ,
-    T_EQ,
-    T_EQEQ,
-    T_BANGEQ,
-    T_AMPERSAND,
-    T_CARET,
-    T_BAR,
-    T_AND,
-    T_OR,
-    T_ERROR,
-    T_EOF,
+    T_TRUE,      T_FALSE,  T_NIL,    T_INT,       T_IDENT,
+    T_LPAREN,    T_RPAREN, T_STRING, T_SEMICOLON, T_COMMA,
+    T_PLUS,      T_MINUS,  T_STAR,   T_SLASH,     T_BANG,
+    T_TILDE,     T_LT,     T_LTLT,   T_GT,        T_GTGT,
+    T_LTEQ,      T_GTEQ,   T_EQ,     T_EQEQ,      T_BANGEQ,
+    T_AMPERSAND, T_CARET,  T_BAR,    T_AND,       T_OR,
+    T_ERROR,     T_EOF,
 };
 
 typedef struct {
@@ -1304,14 +1280,20 @@ static bool binop_bit_or(struct eval_ctx* ctx, value* a, value* b, value* out) {
 
 static bool binop_log_and(struct eval_ctx* ctx, value* a, value* b, value* out) {
     value va, vb;
-    if (!value_to_boolean(*a, &va) || !value_to_boolean(*b, &vb)) return false;
+    if (!value_to_boolean(*a, &va) || !value_to_boolean(*b, &vb)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported types for `and`");
+        return false;
+    }
     *out = (value){.type = V_BOOL, .boolean = va.boolean && vb.boolean};
     return true;
 }
 
 static bool binop_log_or(struct eval_ctx* ctx, value* a, value* b, value* out) {
     value va, vb;
-    if (!value_to_boolean(*a, &va) || !value_to_boolean(*b, &vb)) return false;
+    if (!value_to_boolean(*a, &va) || !value_to_boolean(*b, &vb)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported types for `or`");
+        return false;
+    }
     *out = (value){.type = V_BOOL, .boolean = va.boolean || vb.boolean};
     return true;
 }
@@ -1593,7 +1575,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // print_module(module);
+
 
     struct eval_env env = {0};
     struct eval_ctx ctx = {

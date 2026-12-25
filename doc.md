@@ -1,7 +1,7 @@
 ```
 module = { statement } ;
 
-statement = expr ";" ; // needs implementing
+statement = expr ";" ;
 expr = equality ;
 
 // postponed

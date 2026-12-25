@@ -69,13 +69,6 @@ static void error(struct diag* diag, char* file, size_t line, size_t col, const 
     diag->errors += 1;
 }
 
-static int lex_peek(struct lex_ctx* self) {
-    if (self->pos >= self->source_size) {
-        return EOF;
-    }
-    return self->source[self->pos+1];
-}
-
 static void lex_advance(struct lex_ctx* self) {
     if (!self) return;
     if (self->pos >= self->source_size){ self->curr_char = EOF; self->pos++; return; }
@@ -716,7 +709,7 @@ static bool parse_equality(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
-// expr = postfix ;
+// expr = equality ;
 static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
 
@@ -728,7 +721,26 @@ static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
-// module = { expr } ;
+// statement = expr ";" ;
+static bool parse_statement(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self || self->diag->errors) return false;
+
+    if (!parse_expr(self, out)) return false;
+
+    if (!parse_match(self, T_SEMICOLON)) {
+        error(
+            self->diag,
+            self->curr_token.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "expected `;`"
+        );
+        return false;
+    }
+    return true;
+}
+
+// module = { statement } ;
 static bool parse_module(struct parse_ctx* self, struct ast_module** out) {
     if (!self || self->diag->errors) return false;
     *out = arena_alloc(self->arena, sizeof(struct ast_module));
@@ -750,7 +762,7 @@ static bool parse_module(struct parse_ctx* self, struct ast_module** out) {
             break;
         }
         struct ast_expr* expr = NULL;
-        if (!parse_expr(self, &expr)) {
+        if (!parse_statement(self, &expr)) {
             // error("parse_module: expr allocation failed");
             return false;
         }

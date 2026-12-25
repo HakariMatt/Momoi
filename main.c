@@ -36,9 +36,13 @@ enum tokenkind {
     T_EQ,
     T_EQEQ,
     T_BANGEQ,
+    T_AMPERSAND,
+    T_CARET,
+    T_BAR,
+    T_AND,
+    T_OR,
     T_ERROR,
     T_EOF,
-    T_DUMMY,
 };
 
 typedef struct {
@@ -124,14 +128,23 @@ static token lex_next_token(struct lex_ctx* self) {
         while (isalnum(self->curr_char) || self->curr_char == '_') {
             lex_advance(self);
         }
-        if (strncmp(self->source + start, "true", self->pos - start - 1) == 0)
+
+        #define CMP(s) (strncmp(self->source + start, (s), self->pos - start - 1) == 0)
+
+        if (CMP("true"))
             return TOK(T_TRUE);
-        else if (strncmp(self->source + start, "false", self->pos - start - 1) == 0)
+        else if (CMP("false"))
             return TOK(T_FALSE);
-        else if (strncmp(self->source + start, "nil", self->pos - start - 1) == 0)
+        else if (CMP("nil"))
             return TOK(T_NIL);
+        else if (CMP("and"))
+            return TOK(T_AND);
+        else if (CMP("or"))
+            return TOK(T_OR);
         else
             return TOK(T_IDENT);
+
+        #undef CMP
     }
 
     if (isdigit(self->curr_char)) {
@@ -156,6 +169,15 @@ static token lex_next_token(struct lex_ctx* self) {
     }
 
     switch (self->curr_char) {
+        case '^':
+            lex_advance(self);
+            return TOK(T_CARET);
+        case '|':
+            lex_advance(self);
+            return TOK(T_BAR);
+        case '&':
+            lex_advance(self);
+            return TOK(T_AMPERSAND);
         case '=':
             lex_advance(self);
             if (self->curr_char == '=') {
@@ -279,10 +301,11 @@ struct ast_ident_expr {
 };
 
 enum binop {
-    BOP_PLUS, BOP_MINUS, BOP_MUL, BOP_DIV,
-    BOP_LSH,  BOP_RSH,   BOP_LT,  BOP_GT,
-    BOP_LEQ,  BOP_GEQ,   BOP_EQ,  BOP_NEQ,
-    BOP_COUNT
+    BOP_PLUS,    BOP_MINUS,   BOP_MUL,    BOP_DIV,
+    BOP_LSH,     BOP_RSH,     BOP_LT,     BOP_GT,
+    BOP_LEQ,     BOP_GEQ,     BOP_EQ,     BOP_NEQ,
+    BOP_BIT_AND, BOP_BIT_XOR, BOP_BIT_OR, BOP_LOG_AND,
+    BOP_LOG_OR,  BOP_COUNT
 };
 struct ast_binary_expr {
     enum binop op;
@@ -702,18 +725,73 @@ static bool parse_relational(struct parse_ctx* self, struct ast_expr** out) {
 static bool parse_equality(struct parse_ctx* self, struct ast_expr** out) {
     struct ast_expr* expr = NULL;
     token_op_map ops[] = {{T_EQEQ, BOP_EQ}, {T_BANGEQ, BOP_NEQ}};
-    if (!parse_binary(self, parse_relational, ops, 4, &expr)) {
+    if (!parse_binary(self, parse_relational, ops, 2, &expr)) {
         return false;
     }
     *out = expr;
     return true;
 }
 
-// expr = equality ;
+// bit_and = equality { "&" equality } ;
+static bool parse_bit_and(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_AMPERSAND, BOP_BIT_AND}};
+    if (!parse_binary(self, parse_equality, ops, 1, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
+// bit_xor = bit_and { "^" bit_and } ;
+static bool parse_bit_xor(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_CARET, BOP_BIT_XOR}};
+    if (!parse_binary(self, parse_bit_and, ops, 1, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
+// bit_or = bit_xor { "|" bit_xor } ;
+static bool parse_bit_or(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_BAR, BOP_BIT_OR}};
+    if (!parse_binary(self, parse_bit_xor, ops, 1, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
+// logical_and = bit_or { "and" bit_or } ;
+static bool parse_log_and(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_AND, BOP_LOG_AND}};
+    if (!parse_binary(self, parse_bit_or, ops, 1, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
+// logical_or = logical_and { "or" logical_and } ;
+static bool parse_log_or(struct parse_ctx* self, struct ast_expr** out) {
+    struct ast_expr* expr = NULL;
+    token_op_map ops[] = {{T_OR, BOP_LOG_OR}};
+    if (!parse_binary(self, parse_log_and, ops, 1, &expr)) {
+        return false;
+    }
+    *out = expr;
+    return true;
+}
+
+// expr = logical_or ;
 static bool parse_expr(struct parse_ctx* self, struct ast_expr** out) {
     if (!self || self->diag->errors) return false;
 
-    if (!parse_equality(self, out)) {
+    if (!parse_log_or(self, out)) {
         // error("parse_expr: parse_postfix returned NULL");
         return false;
     }
@@ -1191,19 +1269,71 @@ static bool binop_neq(struct eval_ctx* ctx, value* a, value* b, value* out) {
     return true;
 }
 
+static bool binop_bit_and(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `&`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer & b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_bit_xor(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `&`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer ^ b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_bit_or(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `&`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer | b->integer };
+    else return false;
+    return true;
+}
+
+static bool binop_log_and(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    value va, vb;
+    if (!value_to_boolean(*a, &va) || !value_to_boolean(*b, &vb)) return false;
+    *out = (value){.type = V_BOOL, .boolean = va.boolean && vb.boolean};
+    return true;
+}
+
+static bool binop_log_or(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    value va, vb;
+    if (!value_to_boolean(*a, &va) || !value_to_boolean(*b, &vb)) return false;
+    *out = (value){.type = V_BOOL, .boolean = va.boolean || vb.boolean};
+    return true;
+}
+
 f_binop binop_functions[] = {
-    [BOP_PLUS]  = binop_add,
-    [BOP_MINUS] = binop_sub,
-    [BOP_MUL]   = binop_mul,
-    [BOP_DIV]   = binop_div,
-    [BOP_RSH]   = binop_rsh,
-    [BOP_LSH]   = binop_lsh,
-    [BOP_LT]    = binop_lt,
-    [BOP_LEQ]   = binop_leq,
-    [BOP_GT]    = binop_gt,
-    [BOP_GEQ]   = binop_geq,
-    [BOP_EQ]    = binop_eq,
-    [BOP_NEQ]   = binop_neq,
+    [BOP_PLUS]    = binop_add,
+    [BOP_MINUS]   = binop_sub,
+    [BOP_MUL]     = binop_mul,
+    [BOP_DIV]     = binop_div,
+    [BOP_RSH]     = binop_rsh,
+    [BOP_LSH]     = binop_lsh,
+    [BOP_LT]      = binop_lt,
+    [BOP_LEQ]     = binop_leq,
+    [BOP_GT]      = binop_gt,
+    [BOP_GEQ]     = binop_geq,
+    [BOP_EQ]      = binop_eq,
+    [BOP_NEQ]     = binop_neq,
+    [BOP_BIT_AND] = binop_bit_and,
+    [BOP_BIT_XOR] = binop_bit_xor,
+    [BOP_BIT_OR]  = binop_bit_or,
+    [BOP_LOG_AND] = binop_log_and,
+    [BOP_LOG_OR]  = binop_log_or,
 };
 
 f_unop unop_functions[] = {

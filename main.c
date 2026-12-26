@@ -18,7 +18,8 @@ enum tokenkind {
     T_TILDE,     T_LT,     T_LTLT,   T_GT,        T_GTGT,
     T_LTEQ,      T_GTEQ,   T_EQ,     T_EQEQ,      T_BANGEQ,
     T_AMPERSAND, T_CARET,  T_BAR,    T_AND,       T_OR,
-    T_LBRACE,    T_RBRACE, T_ERROR,  T_EOF,
+    T_LBRACE,    T_RBRACE, T_FN,     T_ARROW,     T_ERROR,
+    T_EOF,
 };
 
 typedef struct {
@@ -113,7 +114,7 @@ static token lex_next_token(struct lex_ctx* self) {
         strlcpy(buf, self->source + start, len);
         buf[len-1] = '\0';
 
-        #define CMP(s) (strcmp(self->source + start, (s)) == 0)
+        #define CMP(s) (strcmp(buf, (s)) == 0)
 
         if (CMP("true")) {
             free(buf);
@@ -130,6 +131,9 @@ static token lex_next_token(struct lex_ctx* self) {
         } else if (CMP("or")) {
             free(buf);
             return TOK(T_OR);
+        } else if (CMP("fn")) {
+            free(buf);
+            return TOK(T_FN);
         } else {
             free(buf);
             return TOK(T_IDENT);
@@ -210,7 +214,12 @@ static token lex_next_token(struct lex_ctx* self) {
             return TOK(T_PLUS);
         case '-':
             lex_advance(self);
-            return TOK(T_MINUS);
+            if (self->curr_char == '>') {
+                lex_advance(self);
+                return TOK(T_ARROW);
+            } else {
+                return TOK(T_MINUS);
+            }
         case '*':
             lex_advance(self);
             return TOK(T_STAR);
@@ -325,6 +334,17 @@ struct ast_block_expr {
     struct ast_expr* exprs;
 };
 
+struct ast_param {
+    struct ast_ident_expr ident;
+    struct ast_param* next;
+};
+
+struct ast_function_expr {
+    struct ast_param* argv;
+    size_t argc;
+    struct ast_expr* body;
+};
+
 enum ast_expr_type {
     E_CALL,
     E_LITERAL,
@@ -333,6 +353,7 @@ enum ast_expr_type {
     E_UNARY,
     E_ASS,
     E_BLOCK,
+    E_FUNCTION,
 };
 
 struct ast_expr {
@@ -345,6 +366,7 @@ struct ast_expr {
         struct ast_unary_expr unary;
         struct ast_ass_expr ass;
         struct ast_block_expr block;
+        struct ast_function_expr func;
     };
     struct ast_expr* next;
     size_t line, col;
@@ -435,6 +457,137 @@ static bool parse_block(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
+static bool parse_param_list(struct parse_ctx* self, struct ast_param** out, size_t* argc) {
+    if (!self || !argc) return false;
+
+    struct ast_param* first = NULL;
+    struct ast_param* last = NULL;
+
+    while (self->curr_token.kind != T_RPAREN) {
+        struct ast_param* param = arena_alloc(self->arena, sizeof(struct ast_param));
+        if (!param) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "parse_arg_list: arg allocation failed"
+            );
+            return false;
+        }
+
+        if (self->curr_token.kind != T_IDENT) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "expected an identifier."
+            );
+            return false;
+        }
+
+        param->ident = (struct ast_ident_expr) {.name = self->curr_token.sv};
+        parse_advance(self);
+
+        if (!first)
+            first = param;
+        else
+            last->next = param;
+
+        last = param;
+
+        *argc += 1;
+        if (!parse_match(self, T_COMMA)) break;
+    }
+
+    *out = first;
+    return true;
+}
+
+static bool parse_function(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self) return false;
+
+    parse_advance(self); // fn
+    if (!parse_match(self, T_LPAREN)) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "expected `(`."
+        );
+        return false;
+    }
+
+    *out = arena_alloc(self->arena, sizeof(struct ast_expr));
+    if (!out) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_function: allocation failed."
+        );
+        return false;
+    }
+    (*out)->type = E_FUNCTION;
+
+    if (!parse_param_list(self, &(*out)->func.argv, &(*out)->func.argc)) {
+        return false;
+    }
+
+    if (!parse_match(self, T_RPAREN)) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "expected `)`."
+        );
+        return false;
+    }
+    if (!parse_match(self, T_ARROW)) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "expected `->`."
+        );
+        return false;
+    }
+
+    if (self->curr_token.kind == T_RBRACE) {
+        if (!parse_block(self, &(*out)->func.body))
+            return false;
+    } else {
+        if (!parse_expr(self, &(*out)->func.body)) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "expected expression."
+            );
+            return false;
+        }
+    }
+
+    // if (!parse_match(self, T_SEMICOLON)) {
+    //     error(
+    //         self->diag,
+    //         self->lex_ctx.filename,
+    //         self->curr_token.line,
+    //         self->curr_token.col,
+    //         "expected `;`."
+    //     );
+    //     return false;
+    // }
+
+    return true;
+}
+
 // primary = IDENT | LITERAL ;
 static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     if (!self) return false;
@@ -460,6 +613,10 @@ static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     (*out)->file = self->lex_ctx.filename;
 
     switch (self->curr_token.kind) {
+        case T_FN: {
+            if (!parse_function(self, out)) return false;
+            return true;
+        }
         case T_LBRACE: {
             if (!parse_block(self, out)) return false;
             return true;
@@ -997,6 +1154,23 @@ static void print_expr(struct ast_expr* expr, int depth) {
     }
 
     switch (expr->type) {
+        case E_FUNCTION: {
+            print_indent(depth);
+            printf("Function (\n");
+
+            print_indent(depth+1);
+            printf("parameters:\n");
+            size_t i = 0;
+            for (struct ast_param* e = expr->func.argv; e && i < expr->func.argc; e = e->next) {
+                print_indent(depth+2);
+                printf("%.*s\n", (int)e->ident.name.len, e->ident.name.start);
+            }
+            print_indent(depth+1);
+            printf("body:\n");
+            print_expr(expr->func.body, depth+2);
+            print_indent(depth);
+            printf(")\n");
+        } break;
         case E_BLOCK: {
             print_indent(depth);
             printf("Block {\n");
@@ -1133,13 +1307,25 @@ struct binding {
     struct binding* next;
 };
 
+struct func_param {
+    string_view name;
+    struct func_param* next;
+};
+
+struct function {
+    size_t argc;
+    struct func_param* argv;
+    struct ast_expr* body;
+};
+
 enum valuetype {
     V_NIL,
     V_STRING,
     V_BUILTIN,
     V_INT,
     V_BOOL,
-    V_COUNT
+    V_COUNT,
+    V_FN,
 };
 
 struct value {
@@ -1149,6 +1335,7 @@ struct value {
         builtin     builtin;
         long long   integer;
         bool        boolean;
+        struct function func;
     };
     // ref count in future
 };
@@ -1178,7 +1365,7 @@ static bool env_pop(struct eval_ctx* ctx) {
 
     // because environments live in one arena
     // and this arena lives during the whole
-    // evaluation, it is gonna leak memory like crazy....
+    // evaluation, it is gonna stretch the arena like crazy....
 
     struct eval_env* env = ctx->env->parent;
     ctx->env = env;
@@ -1542,7 +1729,7 @@ f_unop unop_functions[] = {
 
 static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* out);
 
-static bool evaluate_block(struct eval_ctx* ctx, struct ast_expr* expr, value* out) {
+static bool evaluate_block(struct eval_ctx* ctx, bool new_env, struct ast_expr* expr, value* out) {
     if (!ctx || !expr || !out) return false;
 
     if (!expr->block.exprs) {
@@ -1552,7 +1739,8 @@ static bool evaluate_block(struct eval_ctx* ctx, struct ast_expr* expr, value* o
         return true;
     }
 
-    if (!env_create(ctx)) return false;
+    if (new_env)
+        if (!env_create(ctx)) return false;
 
     value ret;
     for (struct ast_expr* stmt = expr->block.exprs; stmt; stmt = stmt->next) {
@@ -1561,9 +1749,35 @@ static bool evaluate_block(struct eval_ctx* ctx, struct ast_expr* expr, value* o
         }
     }
 
-    if (!env_pop(ctx)) return false;
+    if (new_env)
+        if (!env_pop(ctx)) return false;
 
     *out = ret;
+    return true;
+}
+
+static bool evaluate_function(struct eval_ctx* ctx, value* func, size_t argc, value* argv, value* out) {
+    if (!ctx || func->func.argc != argc) {
+        *out = (value) {.type = V_NIL};
+        return false;
+    }
+
+    if (!env_create(ctx)) return false;
+
+    size_t i = 0;
+    for (struct func_param* p = func->func.argv; p && i < argc; p = p->next) {
+        // printf("%.*s | %d\n", p->name.len, p->name.start, argv[i].type);
+        if (!env_add(ctx, ctx->env, p->name, &argv[i])) return false;
+        i++;
+    }
+
+    if (func->func.body->type == E_BLOCK) {
+        if (!evaluate_block(ctx, false, func->func.body, out)) return false;
+    } else {
+        if (!evaluate_expr(ctx, func->func.body, out)) return false;
+    }
+
+    if (!env_pop(ctx)) return false;
     return true;
 }
 
@@ -1578,9 +1792,38 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
     ctx->curr_col = expr->col;
 
     switch (expr->type) {
+        case E_FUNCTION: {
+            value func;
+            func.type = V_FN;
+            func.func.argc = expr->func.argc;
+
+            struct func_param* first = NULL;
+            struct func_param* last = NULL;
+
+            for (struct ast_param* p = expr->func.argv; p; p = p->next) {
+                struct func_param* param = arena_alloc(ctx->arena, sizeof(struct func_param));
+                if (!param) {
+                    error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "evaluate_expr->function: allocation failed.");
+                    return false;
+                }
+
+                param->name = p->ident.name;
+
+                if (!first)
+                    first = param;
+                else
+                    last->next = param;
+                last = param;
+            }
+
+            func.func.argv = first;
+            func.func.body = expr->func.body;
+            *out = func;
+            return true;
+        }
         case E_BLOCK: {
             value ret;
-            if (!evaluate_block(ctx, expr, &ret)) return false;
+            if (!evaluate_block(ctx, true, expr, &ret)) return false;
             *out = ret;
             return true;
         }
@@ -1669,42 +1912,48 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
             return true;
         }
         case E_CALL: {
-            value callee;
-            evaluate_expr(ctx, expr->call.callee, &callee);
-            if (callee.type != V_BUILTIN) {
-                error(
-                    &ctx->diag,
-                    expr->file,
-                    expr->line,
-                    expr->col,
-                    "the value produced cannot be called"
-                );
-                *out = (value) {.type = V_NIL};
-                return false;
-            }
             int argc = expr->call.argc;
             value* argv = arena_alloc(ctx->arena, sizeof(struct value) * argc);
             if (!argv) {
                 error(
-                    &ctx->diag,
-                    expr->file,
-                    expr->line,
-                    expr->col,
+                    &ctx->diag, expr->file,
+                    expr->line, expr->col,
                     "evaluate_expr, case E_CALL: allocation failed"
                 );
                 *out = (value) {.type = V_NIL};
                 return false;
             }
+
             int i = 0;
             for (struct ast_arg* arg = expr->call.args; arg && i < argc; arg = arg->next, i++) {
                 if(!evaluate_expr(ctx, arg->arg, &argv[i])) {
                     return false;
                 }
             }
-            if (!callee.builtin(ctx, argc, argv, out)) {
-                return false;
+
+            value callee;
+            if (!evaluate_expr(ctx, expr->call.callee, &callee)) return false;
+            switch (callee.type) {
+                case V_BUILTIN: {
+                    if (!callee.builtin(ctx, argc, argv, out)) return false;
+                    else return true;
+                }
+                case V_FN: {
+                    if (!evaluate_function(ctx, &callee, argc, argv, out)) return false;
+                    else return true;
+                }
+                default: {
+                    error(
+                        &ctx->diag,
+                        expr->file,
+                        expr->line,
+                        expr->col,
+                        "the value produced cannot be called"
+                    );
+                    *out = (value) {.type = V_NIL};
+                    return false;
+                }
             }
-            return true;
         } break;
         default:
             // UNREACHABLE
@@ -1748,6 +1997,9 @@ bool println(struct eval_ctx* ctx, int argc, value* argv, value* out) {
             } break;
             case V_NIL: {
                 printf("(nil)");
+            } break;
+            case V_FN: {
+                printf("(func, argc=%zu, argv=%p)", argv[i].func.argc, argv[i].func.argv);
             } break;
             default:
                 break;
@@ -1853,9 +2105,6 @@ int main(int argc, char** argv) {
 
     evaluate_module(&ctx, module);
 
-    // for (struct binding* bind = env.bindings; bind; bind = bind->next) {
-    //     printf("%.*s | %d\n", (int)bind->name.len, bind->name.start, bind->value->type);
-    // }
     arena_destroy(arena, true);
     return 0;
 }

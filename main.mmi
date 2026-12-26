@@ -1,4 +1,6 @@
-a = { g = 4; g; };
+add = fn(a, b) -> {
+    a + b;
+};
 
-println("a = ", a);
-println("g = ", g);
+a = add(33, 34);
+println(a);

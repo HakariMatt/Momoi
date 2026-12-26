@@ -21,11 +21,15 @@ postfix = primary { call } ;
 primary = IDENT
         | LITERAL
         | "(" expr ")"
-        | block ;
+        | block
+        | function ;
 block = "{" { complete_expr } "}" ;
 call = "(" [arg_list] ")" ;
 arg_list = arg {"," arg} ;
 arg = expr ;
+function = "fn" "(" [param_list] ")" "->" block | complete_expr ;
+param_list = param { "," param } ;
+param = IDENT ;
 
 LITERAL = string | number ;
 ```

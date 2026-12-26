@@ -462,6 +462,7 @@ static bool parse_param_list(struct parse_ctx* self, struct ast_param** out, siz
 
     struct ast_param* first = NULL;
     struct ast_param* last = NULL;
+    *argc = 0;
 
     while (self->curr_token.kind != T_RPAREN) {
         struct ast_param* param = arena_alloc(self->arena, sizeof(struct ast_param));
@@ -471,7 +472,7 @@ static bool parse_param_list(struct parse_ctx* self, struct ast_param** out, siz
                 self->lex_ctx.filename,
                 self->curr_token.line,
                 self->curr_token.col,
-                "parse_arg_list: arg allocation failed"
+                "parse_param_list: allocation failed"
             );
             return false;
         }
@@ -520,17 +521,6 @@ static bool parse_function(struct parse_ctx* self, struct ast_expr** out) {
         return false;
     }
 
-    *out = arena_alloc(self->arena, sizeof(struct ast_expr));
-    if (!out) {
-        error(
-            self->diag,
-            self->lex_ctx.filename,
-            self->curr_token.line,
-            self->curr_token.col,
-            "parse_function: allocation failed."
-        );
-        return false;
-    }
     (*out)->type = E_FUNCTION;
 
     if (!parse_param_list(self, &(*out)->func.argv, &(*out)->func.argc)) {
@@ -558,32 +548,16 @@ static bool parse_function(struct parse_ctx* self, struct ast_expr** out) {
         return false;
     }
 
-    if (self->curr_token.kind == T_RBRACE) {
-        if (!parse_block(self, &(*out)->func.body))
-            return false;
-    } else {
-        if (!parse_expr(self, &(*out)->func.body)) {
-            error(
-                self->diag,
-                self->lex_ctx.filename,
-                self->curr_token.line,
-                self->curr_token.col,
-                "expected expression."
-            );
-            return false;
-        }
+    if (!parse_expr(self, &(*out)->func.body)) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "expected expression."
+        );
+        return false;
     }
-
-    // if (!parse_match(self, T_SEMICOLON)) {
-    //     error(
-    //         self->diag,
-    //         self->lex_ctx.filename,
-    //         self->curr_token.line,
-    //         self->curr_token.col,
-    //         "expected `;`."
-    //     );
-    //     return false;
-    // }
 
     return true;
 }
@@ -1325,8 +1299,8 @@ enum valuetype {
     V_BUILTIN,
     V_INT,
     V_BOOL,
-    V_COUNT,
     V_FN,
+    V_COUNT,
 };
 
 struct value {
@@ -1428,6 +1402,7 @@ static bool value_to_boolean(value v, value* out) {
         case V_INT: *out = v.integer == 0 ? FALSE : TRUE; return true;
         case V_NIL: *out = FALSE; return true;
         case V_STRING: *out = v.string.len == 0 ? FALSE : TRUE; return true;
+        case V_FN: *out = TRUE; return true;
         default: return false;
     }
 
@@ -1758,7 +1733,12 @@ static bool evaluate_block(struct eval_ctx* ctx, bool new_env, struct ast_expr* 
 }
 
 static bool evaluate_function(struct eval_ctx* ctx, value* func, size_t argc, value* argv, value* out) {
-    if (!ctx || func->func.argc != argc) {
+    if (!ctx) {
+        *out = (value) {.type = V_NIL};
+        return false;
+    }
+    if (func->func.argc != argc) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "argument count mismatch.");
         *out = (value) {.type = V_NIL};
         return false;
     }
@@ -1769,17 +1749,17 @@ static bool evaluate_function(struct eval_ctx* ctx, value* func, size_t argc, va
 
     size_t i = 0;
     for (struct func_param* p = func->func.argv; p && i < argc; p = p->next) {
-        if (!env_add(ctx, ctx->env, p->name, &argv[i])) return false;
+        if (!env_add(ctx, ctx->env, p->name, &argv[i])) { ctx->env = caller; return false; }
         i++;
     }
 
     if (func->func.body->type == E_BLOCK) {
-        if (!evaluate_block(ctx, false, func->func.body, out)) return false;
+        if (!evaluate_block(ctx, false, func->func.body, out)) { ctx->env = caller; return false; }
     } else {
-        if (!evaluate_expr(ctx, func->func.body, out)) return false;
+        if (!evaluate_expr(ctx, func->func.body, out)) { ctx->env = caller; return false; }
     }
 
-    if (!env_pop(ctx)) return false;
+    if (!env_pop(ctx)) { ctx->env = caller; return false; }
     ctx->env = caller;
 
 
@@ -2049,8 +2029,6 @@ static bool register_builtins(struct eval_ctx* ctx, struct eval_env* env) {
     return true;
 }
 
-// Main
-
 int main(int argc, char** argv) {
 
     #define CLEANUP_RET(f, e) do { fclose((f)); return (e); } while(0)
@@ -2087,8 +2065,11 @@ int main(int argc, char** argv) {
     struct parse_ctx parse = {0};
     parse_init(&parse, argv[1], text, size, arena, &diag);
     struct ast_module* module = NULL;
-    parse_module(&parse, &module);
-    if(diag.errors > 0) {
+    if (!parse_module(&parse, &module)) {
+        arena_destroy(arena, true);
+        return 1;
+    }
+    if (diag.errors > 0) {
         printf("%zu %s produced\n", diag.errors, diag.errors == 1 ? "error" : "errors");
         arena_destroy(arena, true);
         return 1;
@@ -2109,8 +2090,8 @@ int main(int argc, char** argv) {
     }
 
 
-    evaluate_module(&ctx, module);
+    bool res = evaluate_module(&ctx, module);
 
     arena_destroy(arena, true);
-    return 0;
+    return res ? 0 : 1;
 }

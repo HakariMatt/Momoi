@@ -3,7 +3,8 @@ TARGET=momoi
 SRC=main.c
 CFLAGS=-Wall -Wextra -std=c23
 
-$(TARGET): $(SRC)
+.PHONY: all clean run
+all: $(SRC)
 	$(CC) $(SRC) -o $(TARGET) $(CFLAGS)
 
 clean:

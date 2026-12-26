@@ -1,6 +1,16 @@
-add = fn(a, b) -> {
-    a + b;
+make_calculator = fn(base) -> {
+    add = fn(x) -> {
+        base + x;
+    };
+
+    multiply = fn(x) -> {
+        add(x) * 2;
+    };
+
+    multiply;
 };
 
-a = add(33, 34);
-println(a);
+calculator = make_calculator(10);
+
+println(calculator(5));
+println(calculator(15));

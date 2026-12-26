@@ -1316,6 +1316,7 @@ struct function {
     size_t argc;
     struct func_param* argv;
     struct ast_expr* body;
+    struct eval_env* env;
 };
 
 enum valuetype {
@@ -1762,11 +1763,12 @@ static bool evaluate_function(struct eval_ctx* ctx, value* func, size_t argc, va
         return false;
     }
 
-    if (!env_create(ctx)) return false;
+    struct eval_env* caller = ctx->env;
+    ctx->env = func->func.env;
+    if (!env_create(ctx)) { ctx->env = caller; return false; }
 
     size_t i = 0;
     for (struct func_param* p = func->func.argv; p && i < argc; p = p->next) {
-        // printf("%.*s | %d\n", p->name.len, p->name.start, argv[i].type);
         if (!env_add(ctx, ctx->env, p->name, &argv[i])) return false;
         i++;
     }
@@ -1778,6 +1780,9 @@ static bool evaluate_function(struct eval_ctx* ctx, value* func, size_t argc, va
     }
 
     if (!env_pop(ctx)) return false;
+    ctx->env = caller;
+
+
     return true;
 }
 
@@ -1818,6 +1823,7 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
 
             func.func.argv = first;
             func.func.body = expr->func.body;
+            func.func.env = ctx->env;
             *out = func;
             return true;
         }

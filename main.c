@@ -18,8 +18,9 @@ enum tokenkind {
     T_TILDE,     T_LT,     T_LTLT,   T_GT,        T_GTGT,
     T_LTEQ,      T_GTEQ,   T_EQ,     T_EQEQ,      T_BANGEQ,
     T_AMPERSAND, T_CARET,  T_BAR,    T_AND,       T_OR,
-    T_LBRACE,    T_RBRACE, T_FN,     T_ARROW,     T_ERROR,
-    T_EOF,
+    T_LBRACE,    T_RBRACE, T_FN,     T_ARROW,     T_IF,
+    T_ELIF,      T_ELSE,
+    T_ERROR,  T_EOF,
 };
 
 typedef struct {
@@ -134,6 +135,15 @@ static token lex_next_token(struct lex_ctx* self) {
         } else if (CMP("fn")) {
             free(buf);
             return TOK(T_FN);
+        } else if (CMP("if")) {
+            free(buf);
+            return TOK(T_IF);
+        } else if (CMP("elif")) {
+            free(buf);
+            return TOK(T_ELIF);
+        } else if (CMP("else")) {
+            free(buf);
+            return TOK(T_ELSE);
         } else {
             free(buf);
             return TOK(T_IDENT);
@@ -345,6 +355,12 @@ struct ast_function_expr {
     struct ast_expr* body;
 };
 
+struct ast_if_expr {
+    struct ast_expr* condition;
+    struct ast_expr* truth_branch;
+    struct ast_expr* false_branch;
+};
+
 enum ast_expr_type {
     E_CALL,
     E_LITERAL,
@@ -354,6 +370,7 @@ enum ast_expr_type {
     E_ASS,
     E_BLOCK,
     E_FUNCTION,
+    E_IF,
 };
 
 struct ast_expr {
@@ -367,6 +384,7 @@ struct ast_expr {
         struct ast_ass_expr ass;
         struct ast_block_expr block;
         struct ast_function_expr func;
+        struct ast_if_expr if_expr;
     };
     struct ast_expr* next;
     size_t line, col;
@@ -562,6 +580,61 @@ static bool parse_function(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
+// if_expr = "if" expr expr [ "else" expr ] ;
+static bool parse_if(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self) return false;
+
+    parse_advance(self); // T_IF
+
+    struct ast_expr* condition = arena_alloc(self->arena, sizeof(struct ast_expr));
+    if (!condition) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_if: allocation failed"
+        );
+        return false;
+    }
+    if (!parse_expr(self, &condition)) return false;
+    (*out)->if_expr.condition = condition;
+
+    struct ast_expr* truth_branch = arena_alloc(self->arena, sizeof(struct ast_expr));
+    if (!truth_branch) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_if: allocation failed"
+        );
+        return false;
+    }
+    if (!parse_expr(self, &truth_branch)) return false;
+    (*out)->if_expr.truth_branch = truth_branch;
+
+    if (self->curr_token.kind == T_ELSE) {
+        parse_advance(self);
+        struct ast_expr* false_branch = arena_alloc(self->arena, sizeof(struct ast_expr));
+        if (!false_branch) {
+            error(
+                self->diag,
+                self->lex_ctx.filename,
+                self->curr_token.line,
+                self->curr_token.col,
+                "parse_if: allocation failed"
+            );
+            return false;
+        }
+        if (!parse_expr(self, &false_branch)) return false;
+        (*out)->if_expr.false_branch = false_branch;
+    }
+
+    (*out)->type = E_IF;
+    return true;
+}
+
 // primary = IDENT | LITERAL ;
 static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     if (!self) return false;
@@ -587,6 +660,10 @@ static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     (*out)->file = self->lex_ctx.filename;
 
     switch (self->curr_token.kind) {
+        case T_IF: {
+            if (!parse_if(self, out)) return false;
+            return true;
+        }
         case T_FN: {
             if (!parse_function(self, out)) return false;
             return true;
@@ -1128,6 +1205,26 @@ static void print_expr(struct ast_expr* expr, int depth) {
     }
 
     switch (expr->type) {
+        case E_IF: {
+            print_indent(depth);
+            printf("If (\n");
+            print_indent(depth+1);
+            printf("condition:\n");
+            print_expr(expr->if_expr.condition, depth+2);
+
+            print_indent(depth+1);
+            printf("truth:\n");
+            print_expr(expr->if_expr.truth_branch, depth+2);
+
+            if (expr->if_expr.false_branch) {
+                print_indent(depth+1);
+                printf("false:\n");
+                print_expr(expr->if_expr.false_branch, depth+2);
+            }
+
+            print_indent(depth);
+            printf(")\n");
+        } break;
         case E_FUNCTION: {
             print_indent(depth);
             printf("Function (\n");
@@ -1777,6 +1874,20 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
     ctx->curr_col = expr->col;
 
     switch (expr->type) {
+        case E_IF: {
+            value cond;
+            if (!evaluate_expr(ctx, expr->if_expr.condition, &cond)) return false;
+            if (!value_to_boolean(cond, &cond)) return false;
+
+            value res;
+            if (cond.boolean) {
+                if (!evaluate_expr(ctx, expr->if_expr.truth_branch, &res)) return false;
+            } else {
+                if (!evaluate_expr(ctx, expr->if_expr.false_branch, &res)) return false;
+            }
+            *out = res;
+            return true;
+        }
         case E_FUNCTION: {
             value func;
             func.type = V_FN;

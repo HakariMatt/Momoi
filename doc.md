@@ -22,7 +22,8 @@ primary = IDENT
         | LITERAL
         | "(" expr ")"
         | block
-        | function ;
+        | function 
+        | if_expr ;
 block = "{" { complete_expr } "}" ;
 call = "(" [arg_list] ")" ;
 arg_list = arg {"," arg} ;
@@ -30,6 +31,7 @@ arg = expr ;
 function = "fn" "(" [param_list] ")" "->" block | complete_expr ;
 param_list = param { "," param } ;
 param = IDENT ;
+if_expr = "if" expr expr [ "else" expr ] ;
 
 LITERAL = string | number ;
 ```

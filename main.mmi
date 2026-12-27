@@ -1,16 +1,9 @@
-make_calculator = fn(base) -> {
-    add = fn(x) -> {
-        base + x;
-    };
+a = 33; b = 35;
 
-    multiply = fn(x) -> {
-        add(x) * 2;
-    };
-
-    multiply;
+if a + b <= 67 {
+    println("foo");
+} else if a + b == 67 {
+    println("bar");
+} else {
+    println("baz");
 };
-
-calculator = make_calculator(10);
-
-println(calculator(5));
-println(calculator(15));

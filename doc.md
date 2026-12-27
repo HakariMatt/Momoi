@@ -23,7 +23,8 @@ primary = IDENT
         | "(" expr ")"
         | block
         | function 
-        | if_expr ;
+        | if_expr
+        | while ;
 block = "{" { complete_expr } "}" ;
 call = "(" [arg_list] ")" ;
 arg_list = arg {"," arg} ;

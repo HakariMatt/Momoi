@@ -12,15 +12,15 @@ struct diag {
 };
 
 enum tokenkind {
-    T_TRUE,      T_FALSE,  T_NIL,    T_INT,       T_IDENT,
-    T_LPAREN,    T_RPAREN, T_STRING, T_SEMICOLON, T_COMMA,
-    T_PLUS,      T_MINUS,  T_STAR,   T_SLASH,     T_BANG,
-    T_TILDE,     T_LT,     T_LTLT,   T_GT,        T_GTGT,
-    T_LTEQ,      T_GTEQ,   T_EQ,     T_EQEQ,      T_BANGEQ,
-    T_AMPERSAND, T_CARET,  T_BAR,    T_AND,       T_OR,
-    T_LBRACE,    T_RBRACE, T_FN,     T_ARROW,     T_IF,
-    T_ELIF,      T_ELSE,
-    T_ERROR,  T_EOF,
+    T_TRUE,      T_FALSE,     T_NIL,       T_INT,       T_IDENT,
+    T_LPAREN,    T_RPAREN,    T_STRING,    T_SEMICOLON, T_COMMA,
+    T_PLUS,      T_MINUS,     T_STAR,      T_SLASH,     T_PERCENT,
+    T_BANG,      T_TILDE,     T_LT,        T_LTLT,      T_GT,
+    T_GTGT,      T_LTEQ,      T_GTEQ,      T_EQ,        T_EQEQ,
+    T_BANGEQ,    T_AMPERSAND, T_CARET,     T_BAR,       T_AND,
+    T_OR,        T_LBRACE,    T_RBRACE,    T_FN,        T_ARROW,
+    T_IF,        T_ELSE,      T_WHILE,
+    T_ERROR,     T_EOF,
 };
 
 typedef struct {
@@ -138,12 +138,12 @@ static token lex_next_token(struct lex_ctx* self) {
         } else if (CMP("if")) {
             free(buf);
             return TOK(T_IF);
-        } else if (CMP("elif")) {
-            free(buf);
-            return TOK(T_ELIF);
         } else if (CMP("else")) {
             free(buf);
             return TOK(T_ELSE);
+        } else if (CMP("while")) {
+            free(buf);
+            return TOK(T_WHILE);
         } else {
             free(buf);
             return TOK(T_IDENT);
@@ -236,6 +236,9 @@ static token lex_next_token(struct lex_ctx* self) {
         case '/':
             lex_advance(self);
             return TOK(T_SLASH);
+        case '%':
+            lex_advance(self);
+            return TOK(T_PERCENT);
         case '!':
             lex_advance(self);
             if (self->curr_char == '=') {
@@ -317,11 +320,11 @@ struct ast_ident_expr {
 };
 
 enum binop {
-    BOP_PLUS,    BOP_MINUS,   BOP_MUL,    BOP_DIV,
-    BOP_LSH,     BOP_RSH,     BOP_LT,     BOP_GT,
-    BOP_LEQ,     BOP_GEQ,     BOP_EQ,     BOP_NEQ,
-    BOP_BIT_AND, BOP_BIT_XOR, BOP_BIT_OR, BOP_LOG_AND,
-    BOP_LOG_OR,  BOP_COUNT
+    BOP_PLUS,    BOP_MINUS,   BOP_MUL,     BOP_DIV,
+    BOP_MOD,     BOP_LSH,     BOP_RSH,     BOP_LT,
+    BOP_GT,      BOP_LEQ,     BOP_GEQ,     BOP_EQ,
+    BOP_NEQ,     BOP_BIT_AND, BOP_BIT_XOR, BOP_BIT_OR,
+    BOP_LOG_AND, BOP_LOG_OR,  BOP_COUNT
 };
 struct ast_binary_expr {
     enum binop op;
@@ -361,16 +364,15 @@ struct ast_if_expr {
     struct ast_expr* false_branch;
 };
 
+struct ast_while_expr {
+    struct ast_expr* condition;
+    struct ast_expr* body;
+};
+
 enum ast_expr_type {
-    E_CALL,
-    E_LITERAL,
-    E_IDENT,
-    E_BINARY,
-    E_UNARY,
-    E_ASS,
-    E_BLOCK,
-    E_FUNCTION,
-    E_IF,
+    E_CALL,    E_LITERAL, E_IDENT,   E_BINARY,
+    E_UNARY,   E_ASS,     E_BLOCK,   E_FUNCTION,
+    E_IF,      E_WHILE,
 };
 
 struct ast_expr {
@@ -385,6 +387,7 @@ struct ast_expr {
         struct ast_block_expr block;
         struct ast_function_expr func;
         struct ast_if_expr if_expr;
+        struct ast_while_expr while_expr;
     };
     struct ast_expr* next;
     size_t line, col;
@@ -635,6 +638,43 @@ static bool parse_if(struct parse_ctx* self, struct ast_expr** out) {
     return true;
 }
 
+static bool parse_while(struct parse_ctx* self, struct ast_expr** out) {
+    if (!self) return false;
+
+    parse_advance(self); // T_IF
+
+    struct ast_expr* condition = arena_alloc(self->arena, sizeof(struct ast_expr));
+    if (!condition) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_while: allocation failed"
+        );
+        return false;
+    }
+    if (!parse_expr(self, &condition)) return false;
+    (*out)->while_expr.condition = condition;
+
+    struct ast_expr* body = arena_alloc(self->arena, sizeof(struct ast_expr));
+    if (!body) {
+        error(
+            self->diag,
+            self->lex_ctx.filename,
+            self->curr_token.line,
+            self->curr_token.col,
+            "parse_while: allocation failed"
+        );
+        return false;
+    }
+    if (!parse_expr(self, &body)) return false;
+    (*out)->while_expr.body = body;
+
+    (*out)->type = E_WHILE;
+    return true;
+}
+
 // primary = IDENT | LITERAL ;
 static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     if (!self) return false;
@@ -660,6 +700,10 @@ static bool parse_primary(struct parse_ctx* self, struct ast_expr** out) {
     (*out)->file = self->lex_ctx.filename;
 
     switch (self->curr_token.kind) {
+        case T_WHILE: {
+            if (!parse_while(self, out)) return false;
+            return true;
+        }
         case T_IF: {
             if (!parse_if(self, out)) return false;
             return true;
@@ -958,8 +1002,8 @@ static bool parse_binary(struct parse_ctx* self, subexpr parser, token_op_map ma
 static bool parse_factor(struct parse_ctx* self, struct ast_expr** out) {
 
     struct ast_expr* expr = NULL;
-    token_op_map ops[] = {{T_STAR, BOP_MUL}, {T_SLASH, BOP_DIV}};
-    if (!parse_binary(self, parse_unary, ops, 2, &expr)) {
+    token_op_map ops[] = {{T_STAR, BOP_MUL}, {T_SLASH, BOP_DIV}, {T_PERCENT, BOP_MOD}};
+    if (!parse_binary(self, parse_unary, ops, 3, &expr)) {
         return false;
     }
     *out = expr;
@@ -1205,6 +1249,18 @@ static void print_expr(struct ast_expr* expr, int depth) {
     }
 
     switch (expr->type) {
+        case E_WHILE: {
+            print_indent(depth);
+            printf("While (\n");
+            print_indent(depth+1);
+            printf("condition:\n");
+            print_expr(expr->while_expr.condition, depth+2);
+            print_indent(depth+1);
+            printf("body:\n");
+            print_expr(expr->while_expr.body, depth+2);
+            print_indent(depth);
+            printf(")\n");
+        } break;
         case E_IF: {
             print_indent(depth);
             printf("If (\n");
@@ -1609,6 +1665,17 @@ static bool binop_div(struct eval_ctx* ctx, value* a, value* b, value* out) {
     return true;
 }
 
+static bool binop_mod(struct eval_ctx* ctx, value* a, value* b, value* out) {
+    enum valuetype t;
+    if (!common_numeric_type(*a, *b, &t)) {
+        error(&ctx->diag, ctx->curr_file, ctx->curr_line, ctx->curr_col, "unsupported type combination for `/`");
+        return false;
+    }
+    if (t == V_INT) *out = (value) { .type = V_INT, .integer = a->integer % b->integer };
+    else return false;
+    return true;
+}
+
 static bool binop_rsh(struct eval_ctx* ctx, value* a, value* b, value* out) {
     enum valuetype t;
     if (!common_numeric_type(*a, *b, &t)) {
@@ -1779,6 +1846,7 @@ f_binop binop_functions[] = {
     [BOP_MINUS]   = binop_sub,
     [BOP_MUL]     = binop_mul,
     [BOP_DIV]     = binop_div,
+    [BOP_MOD]     = binop_mod,
     [BOP_RSH]     = binop_rsh,
     [BOP_LSH]     = binop_lsh,
     [BOP_LT]      = binop_lt,
@@ -1874,6 +1942,20 @@ static bool evaluate_expr(struct eval_ctx* ctx, struct ast_expr* expr, value* ou
     ctx->curr_col = expr->col;
 
     switch (expr->type) {
+        case E_WHILE: {
+            value cond;
+            if (!evaluate_expr(ctx, expr->while_expr.condition, &cond)) return false;
+            if (!value_to_boolean(cond, &cond)) return false;
+
+            value res;
+            while (cond.boolean) {
+                if (!evaluate_expr(ctx, expr->while_expr.body, &res)) return false;
+                if (!evaluate_expr(ctx, expr->while_expr.condition, &cond)) return false;
+                if (!value_to_boolean(cond, &cond)) return false;
+            }
+            *out = res;
+            return true;
+        }
         case E_IF: {
             value cond;
             if (!evaluate_expr(ctx, expr->if_expr.condition, &cond)) return false;

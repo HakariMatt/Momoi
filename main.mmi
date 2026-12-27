@@ -1,9 +1,16 @@
-a = 33; b = 35;
+i = 0;
 
-if a + b <= 67 {
-    println("foo");
-} else if a + b == 67 {
-    println("bar");
-} else {
-    println("baz");
+while i < 100 {
+
+    if i % 3 == 0 {
+        println("Fizz");
+    } else if i % 5 == 0 {
+        println("Buzz");
+    } else if i % 15 == 0 {
+        println("FizzBuzz");
+    } else {
+        println(i);
+    };
+
+    i = i + 1;
 };

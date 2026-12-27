@@ -1,0 +1,14 @@
+make_counter = fn() -> {
+    count = 0;
+
+    next = fn() -> {
+        count = count + 1;
+        count;
+    };
+
+    next;
+};
+
+counter = make_counter();
+println(counter());
+println(counter());

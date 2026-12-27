@@ -11,6 +11,8 @@ Momoi is a small toy language, more like a prototype of a language tbh. It is an
 - basic types and operations on some of them (integers, strings, booleans, functions, `nil`)
 
 ## Features yet to implement (not in order)
+- return from functions
+- comments
 - other value types (floats, ?complex numbers?, etc)
 - generalized binary operators (rn most of them only support integers)
 - string operations (concat, format, build, etc)

@@ -9,6 +9,3 @@ all: $(SRC)
 
 clean:
 	rm -f $(TARGET)
-
-run: $(TARGET)
-	./$(TARGET) main.mmi

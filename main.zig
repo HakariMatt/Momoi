@@ -8,6 +8,27 @@ const TokenKind = enum {
     string,
     semicolon,
     coma,
+    plus,
+    minus,
+    bang,
+    tilde,
+    star,
+    slash,
+    percent,
+    lt,
+    ltlt,
+    lteq,
+    gt,
+    gtgt,
+    gteq,
+    ampersand,
+    caret,
+    pipe,
+    k_and,
+    k_or,
+    eq,
+    eqeq,
+    bangeq,
     eof,
     Error,
 };
@@ -37,6 +58,10 @@ const Lexer = struct {
         var l = Lexer{ .text = text, .filename = filename, .pos = 0, .line = 1, .col = 0, .curr_char = null };
         l.advance();
         return l;
+    }
+
+    fn makeToken(self: *Lexer, kind: TokenKind, int: i64, start: usize, line: usize, col: usize) Token {
+        return Token.make(kind, self.text[start .. self.pos - 1], int, self.filename, line, col);
     }
 
     fn advance(self: *Lexer) void {
@@ -78,7 +103,13 @@ const Lexer = struct {
                 self.advance();
             }
 
-            return .make(.ident, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+            if (std.mem.eql(u8, "and", self.text[start .. self.pos - 1])) {
+                return self.makeToken(.k_and, 0, start, line, col);
+            } else if (std.mem.eql(u8, "or", self.text[start .. self.pos - 1])) {
+                return self.makeToken(.k_or, 0, start, line, col);
+            } else {
+                return self.makeToken(.ident, 0, start, line, col);
+            }
         }
 
         if (std.ascii.isDigit(self.curr_char.?)) {
@@ -89,30 +120,105 @@ const Lexer = struct {
             const buf = self.text[start .. self.pos - 1];
             const integer = std.fmt.parseInt(i64, buf, 0) catch |err| {
                 std.log.err("nextToken->isDigit: {}", .{err});
-                return .make(.Error, buf, 0, self.filename, line, col);
+                return self.makeToken(.Error, 0, start, line, col);
             };
-            return .make(.int, buf, integer, self.filename, line, col);
+            return self.makeToken(.int, integer, start, line, col);
         }
 
         switch (self.curr_char.?) {
+            '|' => {
+                self.advance();
+                return self.makeToken(.pipe, 0, start, line, col);
+            },
+            '^' => {
+                self.advance();
+                return self.makeToken(.caret, 0, start, line, col);
+            },
+            '&' => {
+                self.advance();
+                return self.makeToken(.ampersand, 0, start, line, col);
+            },
+            '=' => {
+                self.advance();
+                if (self.curr_char == '=') {
+                    self.advance();
+                    return self.makeToken(.eqeq, 0, start, line, col);
+                }
+                return self.makeToken(.eq, 0, start, line, col);
+            },
+            '<' => {
+                self.advance();
+                if (self.curr_char == '<') {
+                    self.advance();
+                    return self.makeToken(.ltlt, 0, start, line, col);
+                }
+                if (self.curr_char == '=') {
+                    self.advance();
+                    return self.makeToken(.lteq, 0, start, line, col);
+                }
+                return self.makeToken(.lt, 0, start, line, col);
+            },
+            '>' => {
+                self.advance();
+                if (self.curr_char == '>') {
+                    self.advance();
+                    return self.makeToken(.gtgt, 0, start, line, col);
+                }
+                if (self.curr_char == '=') {
+                    self.advance();
+                    return self.makeToken(.gteq, 0, start, line, col);
+                }
+                return self.makeToken(.gt, 0, start, line, col);
+            },
+            '*' => {
+                self.advance();
+                return self.makeToken(.star, 0, start, line, col);
+            },
+            '/' => {
+                self.advance();
+                return self.makeToken(.slash, 0, start, line, col);
+            },
+            '%' => {
+                self.advance();
+                return self.makeToken(.percent, 0, start, line, col);
+            },
+            '-' => {
+                self.advance();
+                return self.makeToken(.minus, 0, start, line, col);
+            },
+            '+' => {
+                self.advance();
+                return self.makeToken(.plus, 0, start, line, col);
+            },
+            '!' => {
+                self.advance();
+                if (self.curr_char == '=') {
+                    return self.makeToken(.bangeq, 0, start, line, col);
+                }
+                return self.makeToken(.bang, 0, start, line, col);
+            },
+            '~' => {
+                self.advance();
+                return self.makeToken(.tilde, 0, start, line, col);
+            },
             '(' => {
                 self.advance();
-                return .make(.l_paren, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+                return self.makeToken(.l_paren, 0, start, line, col);
             },
             ')' => {
                 self.advance();
-                return .make(.r_paren, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+                return self.makeToken(.r_paren, 0, start, line, col);
             },
             ';' => {
                 self.advance();
-                return .make(.semicolon, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+                return self.makeToken(.semicolon, 0, start, line, col);
             },
             '"' => {
                 self.advance();
                 while (self.curr_char != '"') {
                     if (self.curr_char == null) {
                         std.log.err("{s}:{d}:{d}: unterminated string", .{ self.filename, line, col });
-                        return .make(.Error, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+                        return self.makeToken(.Error, 0, start, line, col);
                     }
                     self.advance();
                 }
@@ -122,7 +228,7 @@ const Lexer = struct {
             },
             else => {
                 self.advance();
-                return .make(.Error, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+                return self.makeToken(.Error, 0, start, line, col);
             },
         }
     }
@@ -136,16 +242,50 @@ const LiteralKind = enum {
 const AstLiteralExpr = union(LiteralKind) { integer: i64, string: []const u8 };
 const AstIdentExpr = struct { name: []const u8 };
 
-const ExprKind = enum {
-    call,
-    literal,
-    ident,
+const BinaryOp = enum {
+    add,
+    sub,
+    mul,
+    div,
+    mod,
+    shift_l,
+    shift_r,
+    lt,
+    gt,
+    leq,
+    geq,
+    eq,
+    neq,
+    bit_and,
+    bit_xor,
+    bit_or,
+    logical_and,
+    logical_or,
 };
+const AstBinaryExpr = struct {
+    op: BinaryOp,
+    lhs: *AstExpr,
+    rhs: *AstExpr,
+};
+
+const UnaryOp = enum {
+    negate,
+    bit_negate,
+    logical_not,
+};
+const AstUnaryExpr = struct {
+    op: UnaryOp,
+    operand: *AstExpr,
+};
+
+const ExprKind = enum { call, literal, ident, unary, binary };
 
 const AstExpr = struct { expr: union(ExprKind) {
     call: AstCallExpr,
     literal: AstLiteralExpr,
     ident: AstIdentExpr,
+    unary: AstUnaryExpr,
+    binary: AstBinaryExpr,
 }, filename: []const u8, line: usize, col: usize };
 
 const AstModule = struct { statements: std.ArrayList(*AstExpr) };
@@ -204,7 +344,7 @@ const Parser = struct {
         self.curr_token = self.lexer.nextToken();
     }
 
-    // primary = IDENT | LITERAL ;
+    // primary = IDENT | LITERAL | "(" expr ")" ;
     pub fn parsePrimary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
         var expr = try self.arena.create(AstExpr);
         expr.line = self.lexer.line;
@@ -212,17 +352,23 @@ const Parser = struct {
         expr.filename = self.lexer.filename;
 
         switch (self.curr_token.kind) {
-            TokenKind.ident => {
+            .l_paren => {
+                self.advance();
+                expr = try self.parseExpr(); // I love leaking memory
+                try self.expect(.{TokenKind.r_paren});
+                return expr;
+            },
+            .ident => {
                 expr.expr = .{ .ident = AstIdentExpr{ .name = self.curr_token.lexeme } };
                 self.advance();
                 return expr;
             },
-            TokenKind.int => {
+            .int => {
                 expr.expr = .{ .literal = .{ .integer = self.curr_token.integer } };
                 self.advance();
                 return expr;
             },
-            TokenKind.string => {
+            .string => {
                 expr.expr = .{ .literal = .{ .string = self.curr_token.lexeme } };
                 self.advance();
                 return expr;
@@ -290,9 +436,134 @@ const Parser = struct {
         return expr;
     }
 
+    // unary = ("-" | "!" | "~") unary | postfix ;
+    pub fn parseUnary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
+        const line = self.lexer.line;
+        const col = self.lexer.col;
+
+        if (self.curr_token.kind == .minus or self.curr_token.kind == .bang or self.curr_token.kind == .tilde) {
+            const op: UnaryOp = switch (self.curr_token.kind) {
+                .minus => .negate,
+                .bang => .logical_not,
+                .tilde => .bit_negate,
+                else => {
+                    return ParseError.UnexpectedToken;
+                },
+            };
+            self.advance();
+            var expr = try self.arena.create(AstExpr);
+            expr.line = line;
+            expr.col = col;
+            expr.filename = self.lexer.filename;
+            const operand = try self.parseUnary();
+            expr.expr = .{ .unary = .{ .op = op, .operand = operand } };
+            return expr;
+        }
+
+        return try self.parsePostfix();
+    }
+
+    // factor = unary {("*" | "/" | "%") unary } ;
+    pub fn parseFactor(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseUnary, &.{
+            .{ .kind = .star, .op = .mul },
+            .{ .kind = .slash, .op = .div },
+            .{ .kind = .percent, .op = .mod },
+        });
+    }
+
+    // term = factor { ("+" | "-") factor } ;
+    pub fn parseTerm(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseFactor, &.{
+            .{ .kind = .plus, .op = .add },
+            .{ .kind = .minus, .op = .sub },
+        });
+    }
+
+    // shift = term { ("<<" | ">>")  term } ;
+    pub fn parseShift(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseTerm, &.{
+            .{ .kind = .ltlt, .op = .shift_l },
+            .{ .kind = .gtgt, .op = .shift_r },
+        });
+    }
+
+    // relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
+    pub fn parseRelational(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseShift, &.{
+            .{ .kind = .lt, .op = .lt },
+            .{ .kind = .gt, .op = .gt },
+            .{ .kind = .lteq, .op = .leq },
+            .{ .kind = .gteq, .op = .geq },
+        });
+    }
+
+    // equality = relational { ("==" | "!=") relational } ;
+    pub fn parseEquality(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseRelational, &.{ .{ .kind = .eqeq, .op = .eq }, .{ .kind = .bangeq, .op = .neq } });
+    }
+
+    // bit_and = equality { "&" equality } ;
+    pub fn parseBitAnd(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseEquality, &.{.{ .kind = .ampersand, .op = .bit_and }});
+    }
+
+    // bit_xor = bit_and { "^" bit_and } ;
+    pub fn parseBitXor(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseBitAnd, &.{.{ .kind = .caret, .op = .bit_xor }});
+    }
+
+    // bit_or = bit_xor { "|" bit_xor } ;
+    pub fn parseBitOr(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseBitXor, &.{.{ .kind = .pipe, .op = .bit_or }});
+    }
+
+    // logical_and = bit_or { "and" bit_or } ;
+    pub fn parseLogicalAnd(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseBitOr, &.{.{ .kind = .k_and, .op = .logical_and }});
+    }
+
+    // logical_or = logical_and { "or" logical_and } ;
+    pub fn parseLogicalOr(self: *Parser) !*AstExpr {
+        return self.parseBinary(parseLogicalAnd, &.{.{ .kind = .k_or, .op = .logical_or }});
+    }
+
+    const OpEntry = struct { kind: TokenKind, op: BinaryOp };
+    const ExprResult = (std.mem.Allocator.Error || ParseError)!*AstExpr;
+
+    fn opLookUp(kind: TokenKind, comptime ops: []const OpEntry) ?BinaryOp {
+        for (ops) |op| {
+            if (op.kind == kind) return op.op;
+        }
+        return null;
+    }
+
+    pub fn parseBinary(
+        self: *Parser,
+        comptime parser: fn (*Parser) ExprResult,
+        comptime ops: []const OpEntry,
+    ) (std.mem.Allocator.Error || ParseError)!*AstExpr {
+        const line = self.lexer.line;
+        const col = self.lexer.col;
+
+        var lhs = try parser(self);
+        while (opLookUp(self.curr_token.kind, ops)) |op| {
+            self.advance();
+            var expr = try self.arena.create(AstExpr);
+            expr.line = line;
+            expr.col = col;
+            expr.filename = self.lexer.filename;
+            const rhs = try parser(self);
+            expr.expr = .{ .binary = .{ .op = op, .lhs = lhs, .rhs = rhs } };
+            lhs = expr;
+        }
+
+        return lhs;
+    }
+
     // expr = postfix ;
     pub fn parseExpr(self: *Parser) !*AstExpr {
-        return try self.parsePostfix();
+        return try self.parseLogicalOr();
     }
 
     // statement = expr ";" ;
@@ -323,6 +594,7 @@ const Color = enum {
     parameter,
     misc,
     indent,
+    operator,
     reset,
 
     fn code(self: Color) []const u8 {
@@ -331,6 +603,7 @@ const Color = enum {
             .parameter => "\x1b[38;5;245m",
             .misc => "\x1b[38;5;242m",
             .indent => "\x1b[38;5;240m",
+            .operator => "\x1b[38;5;255;1m",
             .reset => "\x1b[0m",
         };
     }
@@ -370,6 +643,51 @@ const Printer = struct {
 
 pub fn printExpr(p: *Printer, expr: *AstExpr, depth: usize) !void {
     switch (expr.expr) {
+        .binary => |binary| {
+            try p.prefix(depth);
+            try p.span(.expr, "Binary ", .{});
+            try p.span(.parameter, "<", .{});
+            try p.span(.operator, "{s}", .{switch (binary.op) {
+                .mul => "*",
+                .div => "/",
+                .mod => "%",
+                .add => "+",
+                .sub => "-",
+                .shift_l => "<<",
+                .shift_r => ">>",
+                .lt => "<",
+                .gt => ">",
+                .leq => "<=",
+                .geq => "<=",
+                .bit_and => "&",
+                .bit_xor => "^",
+                .bit_or => "|",
+                .logical_and => "and",
+                .logical_or => "or",
+                .eq => "==",
+                .neq => "!=",
+            }});
+            try p.span(.parameter, ">", .{});
+            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+            try p.field(depth + 1, "lhs");
+            try printExpr(p, binary.lhs, depth + 2);
+            try p.field(depth + 1, "rhs");
+            try printExpr(p, binary.rhs, depth + 2);
+        },
+        .unary => |unary| {
+            try p.prefix(depth);
+            try p.span(.expr, "Unary ", .{});
+            try p.span(.parameter, "<", .{});
+            try p.span(.operator, "{s}", .{switch (unary.op) {
+                .negate => "-",
+                .bit_negate => "~",
+                .logical_not => "!",
+            }});
+            try p.span(.parameter, ">", .{});
+            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+            try p.field(depth + 1, "operand");
+            try printExpr(p, unary.operand, depth + 2);
+        },
         .ident => |ident| {
             try p.prefix(depth);
             try p.span(.expr, "Ident ", .{});

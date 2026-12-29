@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const TokenKind = enum {
+    int,
     ident,
     l_paren,
     r_paren,
@@ -14,12 +15,13 @@ const TokenKind = enum {
 const Token = struct {
     kind: TokenKind,
     lexeme: []const u8,
+    integer: i64,
     filename: []const u8,
     line: usize,
     col: usize,
 
-    pub fn make(kind: TokenKind, lexeme: []const u8, filename: []const u8, line: usize, col: usize) Token {
-        return .{ .kind = kind, .lexeme = lexeme, .filename = filename, .line = line, .col = col };
+    pub fn make(kind: TokenKind, lexeme: []const u8, integer: i64, filename: []const u8, line: usize, col: usize) Token {
+        return .{ .kind = kind, .lexeme = lexeme, .integer = integer, .filename = filename, .line = line, .col = col };
     }
 };
 
@@ -69,45 +71,58 @@ const Lexer = struct {
         const col = self.col;
         const start = self.pos - 1;
 
-        if (self.curr_char == null) return .make(.eof, self.text[start .. self.pos - 1], self.filename, line, col);
+        if (self.curr_char == null) return .make(.eof, self.text[start .. self.pos - 1], 0, self.filename, line, col);
 
         if (std.ascii.isAlphabetic(self.curr_char.?) or self.curr_char == '_') {
             while (std.ascii.isAlphanumeric(self.curr_char.?) or self.curr_char == '_') {
                 self.advance();
             }
 
-            return .make(.ident, self.text[start .. self.pos - 1], self.filename, line, col);
+            return .make(.ident, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+        }
+
+        if (std.ascii.isDigit(self.curr_char.?)) {
+            while (std.ascii.isDigit(self.curr_char.?)) {
+                self.advance();
+            }
+
+            const buf = self.text[start .. self.pos - 1];
+            const integer = std.fmt.parseInt(i64, buf, 0) catch |err| {
+                std.log.err("nextToken->isDigit: {}", .{err});
+                return .make(.Error, buf, 0, self.filename, line, col);
+            };
+            return .make(.int, buf, integer, self.filename, line, col);
         }
 
         switch (self.curr_char.?) {
             '(' => {
                 self.advance();
-                return .make(.l_paren, self.text[start .. self.pos - 1], self.filename, line, col);
+                return .make(.l_paren, self.text[start .. self.pos - 1], 0, self.filename, line, col);
             },
             ')' => {
                 self.advance();
-                return .make(.r_paren, self.text[start .. self.pos - 1], self.filename, line, col);
+                return .make(.r_paren, self.text[start .. self.pos - 1], 0, self.filename, line, col);
             },
             ';' => {
                 self.advance();
-                return .make(.semicolon, self.text[start .. self.pos - 1], self.filename, line, col);
+                return .make(.semicolon, self.text[start .. self.pos - 1], 0, self.filename, line, col);
             },
             '"' => {
                 self.advance();
                 while (self.curr_char != '"') {
                     if (self.curr_char == null) {
                         std.log.err("{s}:{d}:{d}: unterminated string", .{ self.filename, line, col });
-                        return .make(.Error, self.text[start .. self.pos - 1], self.filename, line, col);
+                        return .make(.Error, self.text[start .. self.pos - 1], 0, self.filename, line, col);
                     }
                     self.advance();
                 }
-                const t: Token = .make(.string, self.text[start + 1 .. self.pos - 1], self.filename, line, col);
+                const t: Token = .make(.string, self.text[start + 1 .. self.pos - 1], 0, self.filename, line, col);
                 self.advance();
                 return t;
             },
             else => {
                 self.advance();
-                return .make(.Error, self.text[start .. self.pos - 1], self.filename, line, col);
+                return .make(.Error, self.text[start .. self.pos - 1], 0, self.filename, line, col);
             },
         }
     }
@@ -202,6 +217,11 @@ const Parser = struct {
                 self.advance();
                 return expr;
             },
+            TokenKind.int => {
+                expr.expr = .{ .literal = .{ .integer = self.curr_token.integer } };
+                self.advance();
+                return expr;
+            },
             TokenKind.string => {
                 expr.expr = .{ .literal = .{ .string = self.curr_token.lexeme } };
                 self.advance();
@@ -214,6 +234,7 @@ const Parser = struct {
         }
     }
 
+    // arg_list = arg {"," arg} ;
     pub fn parseArgList(self: *Parser) (std.mem.Allocator.Error || ParseError)!std.ArrayList(*AstExpr) {
         var list: std.ArrayList(*AstExpr) = .empty;
 
@@ -367,7 +388,7 @@ pub fn printExpr(p: *Printer, expr: *AstExpr, depth: usize) !void {
             switch (lit) {
                 .integer => |int| {
                     try p.span(.expr, "Int ", .{});
-                    try p.span(.expr, "{d}", .{int});
+                    try p.span(.reset, "{d}", .{int});
                 },
                 .string => |str| {
                     try p.span(.expr, "String ", .{});

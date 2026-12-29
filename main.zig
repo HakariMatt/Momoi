@@ -299,7 +299,7 @@ const Parser = struct {
     curr_token: Token,
     arena: std.mem.Allocator,
 
-    pub fn init(text: []u8, filename: []const u8, arena: std.mem.Allocator) Parser {
+    fn init(text: []u8, filename: []const u8, arena: std.mem.Allocator) Parser {
         var p: Parser = undefined;
         p.lexer = Lexer.init(text, filename);
         p.curr_token = p.lexer.nextToken();
@@ -307,7 +307,7 @@ const Parser = struct {
         return p;
     }
 
-    pub fn expect(self: *Parser, comptime kinds: anytype) ParseError!void {
+    fn expect(self: *Parser, comptime kinds: anytype) ParseError!void {
         inline for (kinds) |kind| {
             if (self.curr_token.kind == kind) {
                 self.curr_token = self.lexer.nextToken();
@@ -340,12 +340,12 @@ const Parser = struct {
         return error.UnexpectedToken;
     }
 
-    pub fn advance(self: *Parser) void {
+    fn advance(self: *Parser) void {
         self.curr_token = self.lexer.nextToken();
     }
 
     // primary = IDENT | LITERAL | "(" expr ")" ;
-    pub fn parsePrimary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
+    fn parsePrimary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
         var expr = try self.arena.create(AstExpr);
         expr.line = self.lexer.line;
         expr.col = self.lexer.col;
@@ -381,7 +381,7 @@ const Parser = struct {
     }
 
     // arg_list = arg {"," arg} ;
-    pub fn parseArgList(self: *Parser) (std.mem.Allocator.Error || ParseError)!std.ArrayList(*AstExpr) {
+    fn parseArgList(self: *Parser) (std.mem.Allocator.Error || ParseError)!std.ArrayList(*AstExpr) {
         var list: std.ArrayList(*AstExpr) = .empty;
 
         while (true) {
@@ -398,7 +398,7 @@ const Parser = struct {
     }
 
     // call = "(" [arg_list] ")" ;
-    pub fn parseCall(self: *Parser, callee: *AstExpr) !*AstExpr {
+    fn parseCall(self: *Parser, callee: *AstExpr) !*AstExpr {
         const line = self.lexer.line;
         const col = self.lexer.col;
         self.advance(); // if we're here we know it is `(`.
@@ -421,7 +421,7 @@ const Parser = struct {
     }
 
     // postfix = primary { call } ;
-    pub fn parsePostfix(self: *Parser) !*AstExpr {
+    fn parsePostfix(self: *Parser) !*AstExpr {
         var expr = try self.parsePrimary();
 
         while (true) {
@@ -437,7 +437,7 @@ const Parser = struct {
     }
 
     // unary = ("-" | "!" | "~") unary | postfix ;
-    pub fn parseUnary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
+    fn parseUnary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
         const line = self.lexer.line;
         const col = self.lexer.col;
 
@@ -464,7 +464,7 @@ const Parser = struct {
     }
 
     // factor = unary {("*" | "/" | "%") unary } ;
-    pub fn parseFactor(self: *Parser) !*AstExpr {
+    fn parseFactor(self: *Parser) !*AstExpr {
         return self.parseBinary(parseUnary, &.{
             .{ .kind = .star, .op = .mul },
             .{ .kind = .slash, .op = .div },
@@ -473,7 +473,7 @@ const Parser = struct {
     }
 
     // term = factor { ("+" | "-") factor } ;
-    pub fn parseTerm(self: *Parser) !*AstExpr {
+    fn parseTerm(self: *Parser) !*AstExpr {
         return self.parseBinary(parseFactor, &.{
             .{ .kind = .plus, .op = .add },
             .{ .kind = .minus, .op = .sub },
@@ -481,7 +481,7 @@ const Parser = struct {
     }
 
     // shift = term { ("<<" | ">>")  term } ;
-    pub fn parseShift(self: *Parser) !*AstExpr {
+    fn parseShift(self: *Parser) !*AstExpr {
         return self.parseBinary(parseTerm, &.{
             .{ .kind = .ltlt, .op = .shift_l },
             .{ .kind = .gtgt, .op = .shift_r },
@@ -489,7 +489,7 @@ const Parser = struct {
     }
 
     // relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
-    pub fn parseRelational(self: *Parser) !*AstExpr {
+    fn parseRelational(self: *Parser) !*AstExpr {
         return self.parseBinary(parseShift, &.{
             .{ .kind = .lt, .op = .lt },
             .{ .kind = .gt, .op = .gt },
@@ -499,32 +499,32 @@ const Parser = struct {
     }
 
     // equality = relational { ("==" | "!=") relational } ;
-    pub fn parseEquality(self: *Parser) !*AstExpr {
+    fn parseEquality(self: *Parser) !*AstExpr {
         return self.parseBinary(parseRelational, &.{ .{ .kind = .eqeq, .op = .eq }, .{ .kind = .bangeq, .op = .neq } });
     }
 
     // bit_and = equality { "&" equality } ;
-    pub fn parseBitAnd(self: *Parser) !*AstExpr {
+    fn parseBitAnd(self: *Parser) !*AstExpr {
         return self.parseBinary(parseEquality, &.{.{ .kind = .ampersand, .op = .bit_and }});
     }
 
     // bit_xor = bit_and { "^" bit_and } ;
-    pub fn parseBitXor(self: *Parser) !*AstExpr {
+    fn parseBitXor(self: *Parser) !*AstExpr {
         return self.parseBinary(parseBitAnd, &.{.{ .kind = .caret, .op = .bit_xor }});
     }
 
     // bit_or = bit_xor { "|" bit_xor } ;
-    pub fn parseBitOr(self: *Parser) !*AstExpr {
+    fn parseBitOr(self: *Parser) !*AstExpr {
         return self.parseBinary(parseBitXor, &.{.{ .kind = .pipe, .op = .bit_or }});
     }
 
     // logical_and = bit_or { "and" bit_or } ;
-    pub fn parseLogicalAnd(self: *Parser) !*AstExpr {
+    fn parseLogicalAnd(self: *Parser) !*AstExpr {
         return self.parseBinary(parseBitOr, &.{.{ .kind = .k_and, .op = .logical_and }});
     }
 
     // logical_or = logical_and { "or" logical_and } ;
-    pub fn parseLogicalOr(self: *Parser) !*AstExpr {
+    fn parseLogicalOr(self: *Parser) !*AstExpr {
         return self.parseBinary(parseLogicalAnd, &.{.{ .kind = .k_or, .op = .logical_or }});
     }
 
@@ -538,7 +538,7 @@ const Parser = struct {
         return null;
     }
 
-    pub fn parseBinary(
+    fn parseBinary(
         self: *Parser,
         comptime parser: fn (*Parser) ExprResult,
         comptime ops: []const OpEntry,
@@ -562,12 +562,12 @@ const Parser = struct {
     }
 
     // expr = postfix ;
-    pub fn parseExpr(self: *Parser) !*AstExpr {
+    fn parseExpr(self: *Parser) !*AstExpr {
         return try self.parseLogicalOr();
     }
 
     // statement = expr ";" ;
-    pub fn parseStmt(self: *Parser) !*AstExpr {
+    fn parseStmt(self: *Parser) !*AstExpr {
         const expr = try self.parseExpr();
 
         try self.expect(.{.semicolon});
@@ -639,94 +639,94 @@ const Printer = struct {
         try self.prefix(depth);
         try self.span(.parameter, "{s}:\n", .{name});
     }
+
+    fn printExpr(self: *Printer, expr: *AstExpr, depth: usize) !void {
+        switch (expr.expr) {
+            .binary => |binary| {
+                try self.prefix(depth);
+                try self.span(.expr, "Binary ", .{});
+                try self.span(.parameter, "<", .{});
+                try self.span(.operator, "{s}", .{switch (binary.op) {
+                    .mul => "*",
+                    .div => "/",
+                    .mod => "%",
+                    .add => "+",
+                    .sub => "-",
+                    .shift_l => "<<",
+                    .shift_r => ">>",
+                    .lt => "<",
+                    .gt => ">",
+                    .leq => "<=",
+                    .geq => "<=",
+                    .bit_and => "&",
+                    .bit_xor => "^",
+                    .bit_or => "|",
+                    .logical_and => "and",
+                    .logical_or => "or",
+                    .eq => "==",
+                    .neq => "!=",
+                }});
+                try self.span(.parameter, ">", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                try self.field(depth + 1, "lhs");
+                try self.printExpr(binary.lhs, depth + 2);
+                try self.field(depth + 1, "rhs");
+                try self.printExpr(binary.rhs, depth + 2);
+            },
+            .unary => |unary| {
+                try self.prefix(depth);
+                try self.span(.expr, "Unary ", .{});
+                try self.span(.parameter, "<", .{});
+                try self.span(.operator, "{s}", .{switch (unary.op) {
+                    .negate => "-",
+                    .bit_negate => "~",
+                    .logical_not => "!",
+                }});
+                try self.span(.parameter, ">", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                try self.field(depth + 1, "operand");
+                try self.printExpr(unary.operand, depth + 2);
+            },
+            .ident => |ident| {
+                try self.prefix(depth);
+                try self.span(.expr, "Ident ", .{});
+                try self.span(.reset, "`{s}`", .{ident.name});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+            },
+            .call => |call| {
+                try self.node(depth, "Call", expr);
+                try self.field(depth + 1, "callee");
+                try self.printExpr(call.callee, depth + 2);
+                try self.field(depth + 1, "args");
+                for (call.args.items) |arg| try self.printExpr(arg, depth + 2);
+            },
+            .literal => |lit| {
+                try self.prefix(depth);
+                switch (lit) {
+                    .integer => |int| {
+                        try self.span(.expr, "Int ", .{});
+                        try self.span(.reset, "{d}", .{int});
+                    },
+                    .string => |str| {
+                        try self.span(.expr, "String ", .{});
+                        try self.span(.reset, "\"{s}\"", .{str});
+                    },
+                }
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+            },
+        }
+
+        try self.out.flush();
+    }
+
+    pub fn printModule(self: *Printer, mod: AstModule) !void {
+        // try printAtDepth(out, 0, "Module\n", .{});
+        try self.span(.expr, "Module\n", .{});
+        for (mod.statements.items) |stmt| {
+            try self.printExpr(stmt, 1);
+        }
+    }
 };
-
-pub fn printExpr(p: *Printer, expr: *AstExpr, depth: usize) !void {
-    switch (expr.expr) {
-        .binary => |binary| {
-            try p.prefix(depth);
-            try p.span(.expr, "Binary ", .{});
-            try p.span(.parameter, "<", .{});
-            try p.span(.operator, "{s}", .{switch (binary.op) {
-                .mul => "*",
-                .div => "/",
-                .mod => "%",
-                .add => "+",
-                .sub => "-",
-                .shift_l => "<<",
-                .shift_r => ">>",
-                .lt => "<",
-                .gt => ">",
-                .leq => "<=",
-                .geq => "<=",
-                .bit_and => "&",
-                .bit_xor => "^",
-                .bit_or => "|",
-                .logical_and => "and",
-                .logical_or => "or",
-                .eq => "==",
-                .neq => "!=",
-            }});
-            try p.span(.parameter, ">", .{});
-            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-            try p.field(depth + 1, "lhs");
-            try printExpr(p, binary.lhs, depth + 2);
-            try p.field(depth + 1, "rhs");
-            try printExpr(p, binary.rhs, depth + 2);
-        },
-        .unary => |unary| {
-            try p.prefix(depth);
-            try p.span(.expr, "Unary ", .{});
-            try p.span(.parameter, "<", .{});
-            try p.span(.operator, "{s}", .{switch (unary.op) {
-                .negate => "-",
-                .bit_negate => "~",
-                .logical_not => "!",
-            }});
-            try p.span(.parameter, ">", .{});
-            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-            try p.field(depth + 1, "operand");
-            try printExpr(p, unary.operand, depth + 2);
-        },
-        .ident => |ident| {
-            try p.prefix(depth);
-            try p.span(.expr, "Ident ", .{});
-            try p.span(.reset, "`{s}`", .{ident.name});
-            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-        },
-        .call => |call| {
-            try p.node(depth, "Call", expr);
-            try p.field(depth + 1, "callee");
-            try printExpr(p, call.callee, depth + 2);
-            try p.field(depth + 1, "args");
-            for (call.args.items) |arg| try printExpr(p, arg, depth + 2);
-        },
-        .literal => |lit| {
-            try p.prefix(depth);
-            switch (lit) {
-                .integer => |int| {
-                    try p.span(.expr, "Int ", .{});
-                    try p.span(.reset, "{d}", .{int});
-                },
-                .string => |str| {
-                    try p.span(.expr, "String ", .{});
-                    try p.span(.reset, "\"{s}\"", .{str});
-                },
-            }
-            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-        },
-    }
-
-    try p.out.flush();
-}
-
-pub fn printModule(p: *Printer, mod: AstModule) !void {
-    // try printAtDepth(out, 0, "Module\n", .{});
-    try p.span(.expr, "Module\n", .{});
-    for (mod.statements.items) |stmt| {
-        try printExpr(p, stmt, 1);
-    }
-}
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.page_allocator;
@@ -757,7 +757,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var printer = Printer{ .out = out };
-    printModule(&printer, mod.*) catch |err| {
+    printer.printModule(mod.*) catch |err| {
         std.log.err("Couldn't print module: {}", .{err});
         return;
     };

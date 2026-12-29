@@ -595,15 +595,17 @@ const Color = enum {
     misc,
     indent,
     operator,
+    string,
     reset,
 
     fn code(self: Color) []const u8 {
         return switch (self) {
-            .expr => "\x1b[38;5;197;1m",
+            .expr => "\x1b[38;5;214;1m",
             .parameter => "\x1b[38;5;245m",
             .misc => "\x1b[38;5;242m",
             .indent => "\x1b[38;5;240m",
             .operator => "\x1b[38;5;255;1m",
+            .string => "\x1b[38;5;79;3m",
             .reset => "\x1b[0m",
         };
     }
@@ -611,6 +613,8 @@ const Color = enum {
 
 const Printer = struct {
     out: *std.Io.Writer,
+    prefix: [1024]u8,
+    len: usize = 0,
 
     fn color(self: *Printer, c: Color) !void {
         try self.out.writeAll(c.code());
@@ -622,28 +626,30 @@ const Printer = struct {
         try self.color(.reset);
     }
 
-    fn prefix(self: *Printer, depth: usize) !void {
-        if (depth == 0) return;
+    const Error = std.Io.Writer.Error || error{TreeTooDeep};
+
+    fn child(self: *Printer, expr: *AstExpr, is_last: bool) Error!void {
         try self.color(.indent);
-        for (0..depth) |_| try self.out.writeAll("| ");
-        try self.color(.reset);
+        try self.out.print("{s}{s}", .{
+            self.prefix[0..self.len],
+            if (is_last) "╰── " else "├── ",
+        });
+
+        const ext: []const u8 = if (is_last) "    " else "│   ";
+        const saved = self.len;
+        if (saved + ext.len > self.prefix.len) return error.TreeTooDeep;
+
+        @memcpy(self.prefix[saved..][0..ext.len], ext);
+        self.len += ext.len;
+        defer self.len = saved;
+
+        try self.printExpr(expr, 0);
     }
 
-    fn node(self: *Printer, depth: usize, kind: []const u8, expr: *AstExpr) !void {
-        try self.prefix(depth);
-        try self.span(.expr, "{s}", .{kind});
-        try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-    }
-
-    fn field(self: *Printer, depth: usize, name: []const u8) !void {
-        try self.prefix(depth);
-        try self.span(.parameter, "{s}:\n", .{name});
-    }
-
-    fn printExpr(self: *Printer, expr: *AstExpr, depth: usize) !void {
+    fn printExpr(self: *Printer, expr: *AstExpr, depth: usize) Error!void {
+        _ = depth;
         switch (expr.expr) {
             .binary => |binary| {
-                try self.prefix(depth);
                 try self.span(.expr, "Binary ", .{});
                 try self.span(.parameter, "<", .{});
                 try self.span(.operator, "{s}", .{switch (binary.op) {
@@ -668,13 +674,10 @@ const Printer = struct {
                 }});
                 try self.span(.parameter, ">", .{});
                 try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-                try self.field(depth + 1, "lhs");
-                try self.printExpr(binary.lhs, depth + 2);
-                try self.field(depth + 1, "rhs");
-                try self.printExpr(binary.rhs, depth + 2);
+                try self.child(binary.lhs, false);
+                try self.child(binary.rhs, true);
             },
             .unary => |unary| {
-                try self.prefix(depth);
                 try self.span(.expr, "Unary ", .{});
                 try self.span(.parameter, "<", .{});
                 try self.span(.operator, "{s}", .{switch (unary.op) {
@@ -684,24 +687,26 @@ const Printer = struct {
                 }});
                 try self.span(.parameter, ">", .{});
                 try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-                try self.field(depth + 1, "operand");
-                try self.printExpr(unary.operand, depth + 2);
+                try self.child(unary.operand, true);
             },
             .ident => |ident| {
-                try self.prefix(depth);
                 try self.span(.expr, "Ident ", .{});
                 try self.span(.reset, "`{s}`", .{ident.name});
                 try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
             },
             .call => |call| {
-                try self.node(depth, "Call", expr);
-                try self.field(depth + 1, "callee");
-                try self.printExpr(call.callee, depth + 2);
-                try self.field(depth + 1, "args");
-                for (call.args.items) |arg| try self.printExpr(arg, depth + 2);
+                try self.span(.expr, "Call", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                try self.child(call.callee, false);
+                for (call.args.items, 0..) |arg, i| {
+                    if (i == call.args.items.len - 1) {
+                        try self.child(arg, true);
+                    } else {
+                        try self.child(arg, false);
+                    }
+                }
             },
             .literal => |lit| {
-                try self.prefix(depth);
                 switch (lit) {
                     .integer => |int| {
                         try self.span(.expr, "Int ", .{});
@@ -709,7 +714,7 @@ const Printer = struct {
                     },
                     .string => |str| {
                         try self.span(.expr, "String ", .{});
-                        try self.span(.reset, "\"{s}\"", .{str});
+                        try self.span(.string, "\"{s}\"", .{str});
                     },
                 }
                 try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
@@ -720,10 +725,13 @@ const Printer = struct {
     }
 
     pub fn printModule(self: *Printer, mod: AstModule) !void {
-        // try printAtDepth(out, 0, "Module\n", .{});
         try self.span(.expr, "Module\n", .{});
-        for (mod.statements.items) |stmt| {
-            try self.printExpr(stmt, 1);
+        for (mod.statements.items, 0..) |stmt, i| {
+            if (i == mod.statements.items.len - 1) {
+                try self.child(stmt, true);
+            } else {
+                try self.child(stmt, false);
+            }
         }
     }
 };
@@ -756,7 +764,8 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
 
-    var printer = Printer{ .out = out };
+    const prefix: [1024]u8 = undefined;
+    var printer = Printer{ .out = out, .prefix = prefix };
     printer.printModule(mod.*) catch |err| {
         std.log.err("Couldn't print module: {}", .{err});
         return;

@@ -192,6 +192,9 @@ const Parser = struct {
     // primary = IDENT | LITERAL ;
     pub fn parsePrimary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
         var expr = try self.arena.create(AstExpr);
+        expr.line = self.lexer.line;
+        expr.col = self.lexer.col;
+        expr.filename = self.lexer.filename;
 
         switch (self.curr_token.kind) {
             TokenKind.ident => {
@@ -229,6 +232,8 @@ const Parser = struct {
 
     // call = "(" [arg_list] ")" ;
     pub fn parseCall(self: *Parser, callee: *AstExpr) !*AstExpr {
+        const line = self.lexer.line;
+        const col = self.lexer.col;
         self.advance(); // if we're here we know it is `(`.
         var expr = try self.arena.create(AstExpr);
 
@@ -242,6 +247,9 @@ const Parser = struct {
         try self.expect(.{.r_paren});
 
         expr.expr = .{ .call = .{ .args = list, .callee = callee } };
+        expr.line = line;
+        expr.col = col;
+        expr.filename = self.lexer.filename;
         return expr;
     }
 
@@ -289,53 +297,96 @@ const Parser = struct {
     }
 };
 
-pub fn printAtDepth(out: *std.Io.Writer, depth: usize, comptime fmt: []const u8, args: anytype) !void {
-    try printPrefix(out, depth);
-    try out.print(fmt, args);
-    try out.flush();
-}
+const Color = enum {
+    expr,
+    parameter,
+    misc,
+    indent,
+    reset,
 
-pub fn printPrefix(out: *std.Io.Writer, depth: usize) !void {
-    for (0..depth) |i| {
-        _ = i;
-        try out.print("\x1b[38;2;64;64;64m|   \x1b[0m", .{});
+    fn code(self: Color) []const u8 {
+        return switch (self) {
+            .expr => "\x1b[38;5;197;1m",
+            .parameter => "\x1b[38;5;245m",
+            .misc => "\x1b[38;5;242m",
+            .indent => "\x1b[38;5;240m",
+            .reset => "\x1b[0m",
+        };
     }
-}
+};
 
-pub fn printExpr(out: *std.Io.Writer, expr: *AstExpr, depth: usize) !void {
+const Printer = struct {
+    out: *std.Io.Writer,
+
+    fn color(self: *Printer, c: Color) !void {
+        try self.out.writeAll(c.code());
+    }
+
+    fn span(self: *Printer, c: Color, comptime fmt: []const u8, args: anytype) !void {
+        try self.color(c);
+        try self.out.print(fmt, args);
+        try self.color(.reset);
+    }
+
+    fn prefix(self: *Printer, depth: usize) !void {
+        if (depth == 0) return;
+        try self.color(.indent);
+        for (0..depth) |_| try self.out.writeAll("| ");
+        try self.color(.reset);
+    }
+
+    fn node(self: *Printer, depth: usize, kind: []const u8, expr: *AstExpr) !void {
+        try self.prefix(depth);
+        try self.span(.expr, "{s}", .{kind});
+        try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+    }
+
+    fn field(self: *Printer, depth: usize, name: []const u8) !void {
+        try self.prefix(depth);
+        try self.span(.parameter, "{s}:\n", .{name});
+    }
+};
+
+pub fn printExpr(p: *Printer, expr: *AstExpr, depth: usize) !void {
     switch (expr.expr) {
         .ident => |ident| {
-            try printAtDepth(out, depth, "Ident({s})\n", .{ident.name});
+            try p.prefix(depth);
+            try p.span(.expr, "Ident ", .{});
+            try p.span(.reset, "`{s}`", .{ident.name});
+            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
         },
         .call => |call| {
-            try printAtDepth(out, depth, "Call(\n", .{});
-            try printAtDepth(out, depth + 1, "callee:\n", .{});
-            try printExpr(out, call.callee, depth + 2);
-            try printAtDepth(out, depth + 1, "args:\n", .{});
-            for (call.args.items) |arg| {
-                try printExpr(out, arg, depth + 2);
-            }
-            try printAtDepth(out, depth, ")\n", .{});
+            try p.node(depth, "Call", expr);
+            try p.field(depth + 1, "callee");
+            try printExpr(p, call.callee, depth + 2);
+            try p.field(depth + 1, "args");
+            for (call.args.items) |arg| try printExpr(p, arg, depth + 2);
         },
         .literal => |lit| {
+            try p.prefix(depth);
             switch (lit) {
                 .integer => |int| {
-                    try printAtDepth(out, depth, "Int({d})\n", .{int});
+                    try p.span(.expr, "Int ", .{});
+                    try p.span(.expr, "{d}", .{int});
                 },
                 .string => |str| {
-                    try printAtDepth(out, depth, "String({s})\n", .{str});
+                    try p.span(.expr, "String ", .{});
+                    try p.span(.reset, "\"{s}\"", .{str});
                 },
             }
+            try p.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
         },
     }
+
+    try p.out.flush();
 }
 
-pub fn printModule(out: *std.Io.Writer, mod: AstModule) !void {
-    try printAtDepth(out, 0, "Module {{\n", .{});
+pub fn printModule(p: *Printer, mod: AstModule) !void {
+    // try printAtDepth(out, 0, "Module\n", .{});
+    try p.span(.expr, "Module\n", .{});
     for (mod.statements.items) |stmt| {
-        try printExpr(out, stmt, 1);
+        try printExpr(p, stmt, 1);
     }
-    try printAtDepth(out, 0, "}}\n", .{});
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -366,8 +417,10 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
 
-    printModule(out, mod.*) catch |err| {
+    var printer = Printer{ .out = out };
+    printModule(&printer, mod.*) catch |err| {
         std.log.err("Couldn't print module: {}", .{err});
         return;
     };
+    try out.flush();
 }

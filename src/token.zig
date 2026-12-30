@@ -1,10 +1,12 @@
 pub const TokenKind = enum {
-    int,       ident,     l_paren,   r_paren,   string,
-    semicolon, coma,      plus,      minus,     bang,
-    tilde,     star,      slash,     percent,   lt,
-    ltlt,      lteq,      gt,        gtgt,      gteq,
-    ampersand, caret,     pipe,      k_and,     k_or,
-    eq,        eqeq,      bangeq,    eof,       Error,
+    k_true,    k_false,   nil,       int,       ident,
+    l_paren,   r_paren,   string,    semicolon, coma,
+    plus,      minus,     star,      slash,     percent,
+    bang,      tilde,     lt,        ltlt,      gt,
+    gtgt,      lteq,      gteq,      eq,        eqeq,
+    bangeq,    ampersand, caret,     pipe,      k_and,
+    k_or,      brace_l,   brace_r,   k_fn,      arrow,
+    k_if,      k_else,    k_while,   eof,       Error,
 };
 
 pub const Token = struct {

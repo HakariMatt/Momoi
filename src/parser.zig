@@ -65,21 +65,126 @@ pub const Parser = struct {
         self.curr_token = self.lexer.nextToken();
     }
 
-    // primary = IDENT | LITERAL | "(" expr ")" ;
-    fn parsePrimary(self: *Parser) ExprResult {
+    // block = "{" { complete_expr } "}" ;
+    fn parseBlock(self: *Parser) ExprResult {
         var expr = try self.arena.create(ast.Expr);
         expr.line = self.lexer.line;
         expr.col = self.lexer.col;
         expr.filename = self.lexer.filename;
+        var stmts: std.ArrayList(*ast.Expr) = .empty;
+
+        self.advance(); // skip `{`
+
+        while (self.curr_token.kind != .brace_r) {
+            const stmt = try self.parseStmt();
+            try stmts.append(self.arena, stmt);
+        }
+
+        try self.expect(.{TokenKind.brace_r});
+
+        expr.expr = .{ .block = .{.exprs = stmts} };
+        return expr;
+    }
+
+    fn parseParamList(self: *Parser) !std.ArrayList(ast.Param) {
+        var params: std.ArrayList(ast.Param) = .empty;
+        while (self.curr_token.kind != .r_paren) {
+            if (self.curr_token.kind != .ident) {
+                std.log.err("{s}:{d}:{d}: expected an identifier, got `{s}`", .{
+                    self.lexer.filename,
+                    self.lexer.line,
+                    self.lexer.col,
+                    self.curr_token.lexeme
+                });
+                return ParseError.UnexpectedToken;
+            }
+
+            const param = ast.Param{.ident = .{ .name = self.curr_token.lexeme }};
+            try params.append(self.arena, param);
+            if (self.curr_token.kind != .coma) break;
+        }
+        return params;
+    }
+
+    fn parseFunction(self: *Parser) ExprResult {
+        const func = try self.arena.create(ast.Expr);
+        func.line = self.lexer.line;
+        func.col = self.lexer.col;
+        func.filename = self.lexer.filename;
+
+        self.advance(); // `fn`
+        try self.expect(.{TokenKind.l_paren});
+        const params = try self.parseParamList();
+        try self.expect(.{TokenKind.r_paren});
+        try self.expect(.{TokenKind.arrow});
+        const body = try self.parseExpr();
+        func.expr = .{ .function = .{.params = params, .body = body} };
+        return func;
+    }
+
+    fn parseIf(self: *Parser) ExprResult {
+        const expr = try self.arena.create(ast.Expr);
+        expr.line = self.lexer.line;
+        expr.col = self.lexer.col;
+        expr.filename = self.lexer.filename;
+
+        self.advance(); // `if`
+        const cond = try self.parseExpr();
+        const true_branch = try self.parseExpr();
+        var false_branch: ?*ast.Expr = null;
+
+        if (self.curr_token.kind == .k_else) {
+            self.advance();
+            false_branch = try self.parseExpr();
+        }
+
+        expr.expr = .{ .if_ = .{ .condition = cond, .true_branch = true_branch, .false_branch = null } };
+        return expr;
+    }
+
+    fn parseWhile(self: *Parser) ExprResult {
+        const expr = try self.arena.create(ast.Expr);
+        expr.line = self.lexer.line;
+        expr.col = self.lexer.col;
+        expr.filename = self.lexer.filename;
+
+        self.advance(); // `while`
+        const cond = try self.parseExpr();
+        const body = try self.parseExpr();
+
+        expr.expr = .{ .while_ = .{ .condition = cond, .body = body } };
+        return expr;
+    }
+
+    // primary = IDENT | LITERAL | "(" expr ")" ;
+    fn parsePrimary(self: *Parser) ExprResult {
+        const line = self.lexer.line;
+        const col = self.lexer.col;
 
         switch (self.curr_token.kind) {
+            .k_if => {
+                return try self.parseIf();
+            },
+            .k_while => {
+                return try self.parseWhile();
+            },
+            .brace_l => {
+                return try self.parseBlock();
+            },
+            .k_fn => {
+                return try self.parseFunction();
+            },
             .l_paren => {
                 self.advance();
-                expr = try self.parseExpr(); // I love leaking memory
+                const expr = try self.parseExpr();
                 try self.expect(.{TokenKind.r_paren});
                 return expr;
             },
             .ident => {
+                var expr = try self.arena.create(ast.Expr);
+                expr.filename = self.lexer.filename;
+                expr.line = line;
+                expr.col = col;
                 expr.expr = .{
                     .ident = ast.IdentExpr{
                         .name = self.curr_token.lexeme
@@ -89,6 +194,10 @@ pub const Parser = struct {
                 return expr;
             },
             .int => {
+                var expr = try self.arena.create(ast.Expr);
+                expr.filename = self.lexer.filename;
+                expr.line = line;
+                expr.col = col;
                 expr.expr = .{
                     .literal = .{
                         .integer = self.curr_token.integer
@@ -98,6 +207,10 @@ pub const Parser = struct {
                 return expr;
             },
             .string => {
+                var expr = try self.arena.create(ast.Expr);
+                expr.filename = self.lexer.filename;
+                expr.line = line;
+                expr.col = col;
                 expr.expr = .{
                     .literal = .{
                         .string = self.curr_token.lexeme
@@ -138,10 +251,11 @@ pub const Parser = struct {
 
     // call = "(" [arg_list] ")" ;
     fn parseCall(self: *Parser, callee: *ast.Expr) ExprResult {
-        const line = self.lexer.line;
-        const col = self.lexer.col;
-        self.advance(); // if we're here we know it is `(`.
         var expr = try self.arena.create(ast.Expr);
+        expr.line = self.lexer.line;
+        expr.col = self.lexer.col;
+        expr.filename = self.lexer.filename;
+        self.advance(); // if we're here we know it is `(`.
 
         if (self.curr_token.kind == .r_paren) {
             expr.expr = .{ .call = .{ .callee = callee, .args = .empty } };
@@ -155,9 +269,6 @@ pub const Parser = struct {
         expr.expr = .{
             .call = .{ .args = list, .callee = callee }
         };
-        expr.line = line;
-        expr.col = col;
-        expr.filename = self.lexer.filename;
         return expr;
     }
 
@@ -328,9 +439,29 @@ pub const Parser = struct {
         return lhs;
     }
 
+    fn parseAss(self: *Parser) ExprResult {
+        const line = self.lexer.line;
+        const col = self.lexer.col;
+
+        const target = try self.parseLogicalOr();
+        if (self.curr_token.kind == .eq) {
+            self.advance();
+            const value = try self.parseAss();
+
+            var expr = try self.arena.create(ast.Expr);
+            expr.line = line;
+            expr.col = col;
+            expr.filename = self.lexer.filename;
+            expr.expr = .{ .ass = .{ .target = target, .value = value} };
+            return expr;
+        }
+
+        return target;
+    }
+
     // expr = postfix ;
     fn parseExpr(self: *Parser) ExprResult {
-        return try self.parseLogicalOr();
+        return try self.parseAss();
     }
 
     // statement = expr ";" ;

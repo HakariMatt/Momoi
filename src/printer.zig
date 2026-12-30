@@ -61,6 +61,49 @@ pub const Printer = struct {
     fn printExpr(self: *Printer, expr: *ast.Expr, depth: usize) Error!void {
         _ = depth;
         switch (expr.expr) {
+            .ass => |ass| {
+                try self.span(.expr, "Assignment ", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                try self.child(ass.target, false);
+                try self.child(ass.value, true);
+            },
+            .function => |func| {
+                try self.span(.expr, "Function ", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                // for (func.params.items, 0..) |param, i| {
+
+                //     try self.child(param.ident, is_last: bool)
+                // }
+                try self.child(func.body, true);
+            },
+            .block => |blk| {
+                try self.span(.expr, "Block ", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                for (blk.exprs.items, 0..) |stmt, i| {
+                    if (i == blk.exprs.items.len - 1) {
+                        try self.child(stmt, true);
+                    } else {
+                        try self.child(stmt, false);
+                    }
+                }
+            },
+            .while_ => |whl| {
+                try self.span(.expr, "While ", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                try self.child(whl.condition, false);
+                try self.child(whl.body, true);
+            },
+            .if_ => |if_| {
+                try self.span(.expr, "If ", .{});
+                try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
+                try self.child(if_.condition, false);
+                if (if_.false_branch != null) {
+                    try self.child(if_.true_branch, false);
+                    try self.child(if_.false_branch.?, true);
+                    return;
+                }
+                try self.child(if_.true_branch, true);
+            },
             .binary => |binary| {
                 try self.span(.expr, "Binary ", .{});
                 try self.span(.parameter, "<", .{});
@@ -97,7 +140,11 @@ pub const Printer = struct {
             .call => |call| {
                 try self.span(.expr, "Call", .{});
                 try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
-                try self.child(call.callee, false);
+                if (call.args.items.len == 0) {
+                    try self.child(call.callee, true);
+                } else {
+                    try self.child(call.callee, false);
+                }
                 for (call.args.items, 0..) |arg, i| {
                     if (i == call.args.items.len - 1) {
                         try self.child(arg, true);
@@ -116,9 +163,19 @@ pub const Printer = struct {
                         try self.span(.expr, "String ", .{});
                         try self.span(.string, "\"{s}\"", .{str});
                     },
+                    .boolean => |b| {
+                        try self.span(.expr, "Bool ", .{});
+                        try self.span(.reset, "\"{}\"", .{b});
+                    },
+                    .nil => {
+                        try self.span(.expr, "Nil", .{});
+                    }
                 }
                 try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
             },
+            // else => |e| {
+            //     try self.span(.expr, "Unknown expression {}", .{e});
+            // }
         }
 
         try self.out.flush();

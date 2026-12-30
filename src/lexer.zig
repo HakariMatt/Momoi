@@ -83,10 +83,25 @@ pub const Lexer = struct {
                 self.advance();
             }
 
-            if (std.mem.eql(u8, "and", self.text[start .. self.pos - 1])) {
+            const lexeme = self.text[start .. self.pos - 1];
+            if (std.mem.eql(u8, "and", lexeme)) {
                 return self.makeToken(.k_and, 0, start, line, col);
-            } else if (std.mem.eql(u8, "or", self.text[start .. self.pos - 1])) {
+            } else if (std.mem.eql(u8, "or", lexeme)) {
                 return self.makeToken(.k_or, 0, start, line, col);
+            } else if (std.mem.eql(u8, "false", lexeme)) {
+                return self.makeToken(.k_false, 0, start, line, col);
+            } else if (std.mem.eql(u8, "true", lexeme)) {
+                return self.makeToken(.k_true, 0, start, line, col);
+            } else if (std.mem.eql(u8, "nil", lexeme)) {
+                return self.makeToken(.nil, 0, start, line, col);
+            } else if (std.mem.eql(u8, "fn", lexeme)) {
+                return self.makeToken(.k_fn, 0, start, line, col);
+            } else if (std.mem.eql(u8, "if", lexeme)) {
+                return self.makeToken(.k_if, 0, start, line, col);
+            } else if (std.mem.eql(u8, "else", lexeme)) {
+                return self.makeToken(.k_else, 0, start, line, col);
+            } else if (std.mem.eql(u8, "while", lexeme)) {
+                return self.makeToken(.k_while, 0, start, line, col);
             } else {
                 return self.makeToken(.ident, 0, start, line, col);
             }
@@ -106,13 +121,21 @@ pub const Lexer = struct {
         }
 
         switch (self.curr_char.?) {
-            '|' => {
+            '{' => {
                 self.advance();
-                return self.makeToken(.pipe, 0, start, line, col);
+                return self.makeToken(.brace_l, 0, start, line, col);
+            },
+            '}' => {
+                self.advance();
+                return self.makeToken(.brace_r, 0, start, line, col);
             },
             '^' => {
                 self.advance();
                 return self.makeToken(.caret, 0, start, line, col);
+            },
+            '|' => {
+                self.advance();
+                return self.makeToken(.pipe, 0, start, line, col);
             },
             '&' => {
                 self.advance();
@@ -150,6 +173,18 @@ pub const Lexer = struct {
                 }
                 return self.makeToken(.gt, 0, start, line, col);
             },
+            '+' => {
+                self.advance();
+                return self.makeToken(.plus, 0, start, line, col);
+            },
+            '-' => {
+                self.advance();
+                if (self.curr_char == '>') {
+                    self.advance();
+                    return self.makeToken(.arrow, 0, start, line, col);
+                }
+                return self.makeToken(.minus, 0, start, line, col);
+            },
             '*' => {
                 self.advance();
                 return self.makeToken(.star, 0, start, line, col);
@@ -161,14 +196,6 @@ pub const Lexer = struct {
             '%' => {
                 self.advance();
                 return self.makeToken(.percent, 0, start, line, col);
-            },
-            '-' => {
-                self.advance();
-                return self.makeToken(.minus, 0, start, line, col);
-            },
-            '+' => {
-                self.advance();
-                return self.makeToken(.plus, 0, start, line, col);
             },
             '!' => {
                 self.advance();
@@ -189,10 +216,6 @@ pub const Lexer = struct {
                 self.advance();
                 return self.makeToken(.r_paren, 0, start, line, col);
             },
-            ';' => {
-                self.advance();
-                return self.makeToken(.semicolon, 0, start, line, col);
-            },
             '"' => {
                 self.advance();
                 while (self.curr_char != '"') {
@@ -212,6 +235,14 @@ pub const Lexer = struct {
                 );
                 self.advance();
                 return t;
+            },
+            ';' => {
+                self.advance();
+                return self.makeToken(.semicolon, 0, start, line, col);
+            },
+            ',' => {
+                self.advance();
+                return self.makeToken(.coma, 0, start, line, col);
             },
             else => {
                 self.advance();

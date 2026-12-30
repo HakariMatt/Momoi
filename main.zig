@@ -1,36 +1,12 @@
 const std = @import("std");
 
 const TokenKind = enum {
-    int,
-    ident,
-    l_paren,
-    r_paren,
-    string,
-    semicolon,
-    coma,
-    plus,
-    minus,
-    bang,
-    tilde,
-    star,
-    slash,
-    percent,
-    lt,
-    ltlt,
-    lteq,
-    gt,
-    gtgt,
-    gteq,
-    ampersand,
-    caret,
-    pipe,
-    k_and,
-    k_or,
-    eq,
-    eqeq,
-    bangeq,
-    eof,
-    Error,
+    int,       ident,     l_paren,   r_paren,   string,
+    semicolon, coma,      plus,      minus,     bang,
+    tilde,     star,      slash,     percent,   lt,
+    ltlt,      lteq,      gt,        gtgt,      gteq,
+    ampersand, caret,     pipe,      k_and,     k_or,
+    eq,        eqeq,      bangeq,    eof,       Error,
 };
 
 const Token = struct {
@@ -41,8 +17,21 @@ const Token = struct {
     line: usize,
     col: usize,
 
-    pub fn make(kind: TokenKind, lexeme: []const u8, integer: i64, filename: []const u8, line: usize, col: usize) Token {
-        return .{ .kind = kind, .lexeme = lexeme, .integer = integer, .filename = filename, .line = line, .col = col };
+    pub fn make(
+        kind: TokenKind,
+        lexeme: []const u8,
+        integer: i64,
+        filename: []const u8,
+        line: usize,
+        col: usize
+    ) Token {
+        return .{
+            .kind = kind,
+            .lexeme = lexeme,
+            .integer = integer,
+            .filename = filename,
+            .line = line, .col = col
+        };
     }
 };
 
@@ -55,13 +44,31 @@ const Lexer = struct {
     col: usize,
 
     pub fn init(text: []u8, filename: []const u8) Lexer {
-        var l = Lexer{ .text = text, .filename = filename, .pos = 0, .line = 1, .col = 0, .curr_char = null };
+        var l = Lexer{
+            .text = text,
+            .filename = filename,
+            .pos = 0,
+            .line = 1,
+            .col = 0,
+            .curr_char = null
+        };
         l.advance();
         return l;
     }
 
-    fn makeToken(self: *Lexer, kind: TokenKind, int: i64, start: usize, line: usize, col: usize) Token {
-        return Token.make(kind, self.text[start .. self.pos - 1], int, self.filename, line, col);
+    fn makeToken(
+        self: *Lexer,
+        kind: TokenKind,
+        int: i64,
+        start: usize,
+        line: usize,
+        col: usize
+    ) Token {
+        return Token.make(
+            kind,
+            self.text[start .. self.pos - 1],
+            int, self.filename, line, col
+        );
     }
 
     fn advance(self: *Lexer) void {
@@ -96,7 +103,12 @@ const Lexer = struct {
         const col = self.col;
         const start = self.pos - 1;
 
-        if (self.curr_char == null) return .make(.eof, self.text[start .. self.pos - 1], 0, self.filename, line, col);
+        if (self.curr_char == null) {
+            return .make(
+                .eof, self.text[start .. self.pos - 1],
+                0, self.filename, line, col
+            );
+        }
 
         if (std.ascii.isAlphabetic(self.curr_char.?) or self.curr_char == '_') {
             while (std.ascii.isAlphanumeric(self.curr_char.?) or self.curr_char == '_') {
@@ -217,12 +229,19 @@ const Lexer = struct {
                 self.advance();
                 while (self.curr_char != '"') {
                     if (self.curr_char == null) {
-                        std.log.err("{s}:{d}:{d}: unterminated string", .{ self.filename, line, col });
+                        std.log.err(
+                            "{s}:{d}:{d}: unterminated string",
+                            .{ self.filename, line, col }
+                        );
                         return self.makeToken(.Error, 0, start, line, col);
                     }
                     self.advance();
                 }
-                const t: Token = .make(.string, self.text[start + 1 .. self.pos - 1], 0, self.filename, line, col);
+                const t: Token = .make(
+                    .string,
+                    self.text[start + 1 .. self.pos - 1],
+                    0, self.filename, line, col
+                );
                 self.advance();
                 return t;
             },
@@ -234,33 +253,27 @@ const Lexer = struct {
     }
 };
 
-const AstCallExpr = struct { callee: *AstExpr, args: std.ArrayList(*AstExpr) };
+const AstCallExpr = struct {
+    callee: *AstExpr,
+    args: std.ArrayList(*AstExpr)
+};
 const LiteralKind = enum {
     integer,
     string,
 };
-const AstLiteralExpr = union(LiteralKind) { integer: i64, string: []const u8 };
-const AstIdentExpr = struct { name: []const u8 };
+const AstLiteralExpr = union(LiteralKind) {
+    integer: i64,
+    string: []const u8
+};
+const AstIdentExpr = struct {
+    name: []const u8
+};
 
 const BinaryOp = enum {
-    add,
-    sub,
-    mul,
-    div,
-    mod,
-    shift_l,
-    shift_r,
-    lt,
-    gt,
-    leq,
-    geq,
-    eq,
-    neq,
-    bit_and,
-    bit_xor,
-    bit_or,
-    logical_and,
-    logical_or,
+    add,         sub,         mul,         div,         mod,
+    shift_l,     shift_r,     lt,          gt,          leq,
+    geq,         eq, neq,     bit_and,     bit_xor,     bit_or,
+    logical_and, logical_or,
 };
 const AstBinaryExpr = struct {
     op: BinaryOp,
@@ -278,7 +291,9 @@ const AstUnaryExpr = struct {
     operand: *AstExpr,
 };
 
-const ExprKind = enum { call, literal, ident, unary, binary };
+const ExprKind = enum {
+    call, literal, ident, unary, binary
+};
 
 const AstExpr = struct { expr: union(ExprKind) {
     call: AstCallExpr,
@@ -298,6 +313,9 @@ const Parser = struct {
     lexer: Lexer,
     curr_token: Token,
     arena: std.mem.Allocator,
+
+    const Error = std.mem.Allocator.Error || ParseError;
+    const ExprResult = (std.mem.Allocator.Error || ParseError)!*AstExpr;
 
     fn init(text: []u8, filename: []const u8, arena: std.mem.Allocator) Parser {
         var p: Parser = undefined;
@@ -320,7 +338,10 @@ const Parser = struct {
 
         inline for (kinds, 0..) |kind, i| {
             if (i > 0) {
-                expected.appendSlice(self.arena, if (i == kinds.len - 1) " or " else ", ") catch unreachable;
+                expected.appendSlice(
+                    self.arena,
+                    if (i == kinds.len - 1) " or " else ", "
+                ) catch unreachable;
             }
 
             expected.appendSlice(self.arena, @tagName(kind)) catch unreachable;
@@ -345,7 +366,7 @@ const Parser = struct {
     }
 
     // primary = IDENT | LITERAL | "(" expr ")" ;
-    fn parsePrimary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
+    fn parsePrimary(self: *Parser) ExprResult {
         var expr = try self.arena.create(AstExpr);
         expr.line = self.lexer.line;
         expr.col = self.lexer.col;
@@ -359,29 +380,47 @@ const Parser = struct {
                 return expr;
             },
             .ident => {
-                expr.expr = .{ .ident = AstIdentExpr{ .name = self.curr_token.lexeme } };
+                expr.expr = .{
+                    .ident = AstIdentExpr{
+                        .name = self.curr_token.lexeme
+                    }
+                };
                 self.advance();
                 return expr;
             },
             .int => {
-                expr.expr = .{ .literal = .{ .integer = self.curr_token.integer } };
+                expr.expr = .{
+                    .literal = .{
+                        .integer = self.curr_token.integer
+                    }
+                };
                 self.advance();
                 return expr;
             },
             .string => {
-                expr.expr = .{ .literal = .{ .string = self.curr_token.lexeme } };
+                expr.expr = .{
+                    .literal = .{
+                        .string = self.curr_token.lexeme
+                    }
+                };
                 self.advance();
                 return expr;
             },
             else => {
-                std.log.err("{s}:{d}:{d}: unexpected token {}", .{ self.curr_token.filename, self.curr_token.line, self.curr_token.col, self.curr_token.kind });
+                std.log.err(
+                    "{s}:{d}:{d}: unexpected token {}", .{
+                        self.curr_token.filename,
+                        self.curr_token.line,
+                        self.curr_token.col,
+                        self.curr_token.kind
+                    });
                 return error.UnexpectedToken;
             },
         }
     }
 
     // arg_list = arg {"," arg} ;
-    fn parseArgList(self: *Parser) (std.mem.Allocator.Error || ParseError)!std.ArrayList(*AstExpr) {
+    fn parseArgList(self: *Parser) Error!std.ArrayList(*AstExpr) {
         var list: std.ArrayList(*AstExpr) = .empty;
 
         while (true) {
@@ -398,7 +437,7 @@ const Parser = struct {
     }
 
     // call = "(" [arg_list] ")" ;
-    fn parseCall(self: *Parser, callee: *AstExpr) !*AstExpr {
+    fn parseCall(self: *Parser, callee: *AstExpr) ExprResult {
         const line = self.lexer.line;
         const col = self.lexer.col;
         self.advance(); // if we're here we know it is `(`.
@@ -413,7 +452,9 @@ const Parser = struct {
         const list = try self.parseArgList();
         try self.expect(.{.r_paren});
 
-        expr.expr = .{ .call = .{ .args = list, .callee = callee } };
+        expr.expr = .{
+            .call = .{ .args = list, .callee = callee }
+        };
         expr.line = line;
         expr.col = col;
         expr.filename = self.lexer.filename;
@@ -421,7 +462,7 @@ const Parser = struct {
     }
 
     // postfix = primary { call } ;
-    fn parsePostfix(self: *Parser) !*AstExpr {
+    fn parsePostfix(self: *Parser) ExprResult {
         var expr = try self.parsePrimary();
 
         while (true) {
@@ -437,11 +478,14 @@ const Parser = struct {
     }
 
     // unary = ("-" | "!" | "~") unary | postfix ;
-    fn parseUnary(self: *Parser) (std.mem.Allocator.Error || ParseError)!*AstExpr {
+    fn parseUnary(self: *Parser) ExprResult {
         const line = self.lexer.line;
         const col = self.lexer.col;
 
-        if (self.curr_token.kind == .minus or self.curr_token.kind == .bang or self.curr_token.kind == .tilde) {
+        if (   self.curr_token.kind == .minus
+            or self.curr_token.kind == .bang
+            or self.curr_token.kind == .tilde
+        ) {
             const op: UnaryOp = switch (self.curr_token.kind) {
                 .minus => .negate,
                 .bang => .logical_not,
@@ -456,7 +500,12 @@ const Parser = struct {
             expr.col = col;
             expr.filename = self.lexer.filename;
             const operand = try self.parseUnary();
-            expr.expr = .{ .unary = .{ .op = op, .operand = operand } };
+            expr.expr = .{
+                .unary = .{
+                    .op = op,
+                    .operand = operand
+                }
+            };
             return expr;
         }
 
@@ -464,7 +513,7 @@ const Parser = struct {
     }
 
     // factor = unary {("*" | "/" | "%") unary } ;
-    fn parseFactor(self: *Parser) !*AstExpr {
+    fn parseFactor(self: *Parser) ExprResult {
         return self.parseBinary(parseUnary, &.{
             .{ .kind = .star, .op = .mul },
             .{ .kind = .slash, .op = .div },
@@ -473,7 +522,7 @@ const Parser = struct {
     }
 
     // term = factor { ("+" | "-") factor } ;
-    fn parseTerm(self: *Parser) !*AstExpr {
+    fn parseTerm(self: *Parser) ExprResult {
         return self.parseBinary(parseFactor, &.{
             .{ .kind = .plus, .op = .add },
             .{ .kind = .minus, .op = .sub },
@@ -481,7 +530,7 @@ const Parser = struct {
     }
 
     // shift = term { ("<<" | ">>")  term } ;
-    fn parseShift(self: *Parser) !*AstExpr {
+    fn parseShift(self: *Parser) ExprResult {
         return self.parseBinary(parseTerm, &.{
             .{ .kind = .ltlt, .op = .shift_l },
             .{ .kind = .gtgt, .op = .shift_r },
@@ -489,7 +538,7 @@ const Parser = struct {
     }
 
     // relational = shift { ( "<" | ">" | "<=" | ">=" ) shift } ;
-    fn parseRelational(self: *Parser) !*AstExpr {
+    fn parseRelational(self: *Parser) ExprResult {
         return self.parseBinary(parseShift, &.{
             .{ .kind = .lt, .op = .lt },
             .{ .kind = .gt, .op = .gt },
@@ -499,37 +548,49 @@ const Parser = struct {
     }
 
     // equality = relational { ("==" | "!=") relational } ;
-    fn parseEquality(self: *Parser) !*AstExpr {
-        return self.parseBinary(parseRelational, &.{ .{ .kind = .eqeq, .op = .eq }, .{ .kind = .bangeq, .op = .neq } });
+    fn parseEquality(self: *Parser) ExprResult {
+        return self.parseBinary(parseRelational, &.{
+            .{ .kind = .eqeq, .op = .eq },
+            .{ .kind = .bangeq, .op = .neq }
+        });
     }
 
     // bit_and = equality { "&" equality } ;
-    fn parseBitAnd(self: *Parser) !*AstExpr {
-        return self.parseBinary(parseEquality, &.{.{ .kind = .ampersand, .op = .bit_and }});
+    fn parseBitAnd(self: *Parser) ExprResult {
+        return self.parseBinary(parseEquality, &.{
+            .{ .kind = .ampersand, .op = .bit_and }
+        });
     }
 
     // bit_xor = bit_and { "^" bit_and } ;
-    fn parseBitXor(self: *Parser) !*AstExpr {
-        return self.parseBinary(parseBitAnd, &.{.{ .kind = .caret, .op = .bit_xor }});
+    fn parseBitXor(self: *Parser) ExprResult {
+        return self.parseBinary(parseBitAnd, &.{
+            .{ .kind = .caret, .op = .bit_xor }
+        });
     }
 
     // bit_or = bit_xor { "|" bit_xor } ;
-    fn parseBitOr(self: *Parser) !*AstExpr {
-        return self.parseBinary(parseBitXor, &.{.{ .kind = .pipe, .op = .bit_or }});
+    fn parseBitOr(self: *Parser) ExprResult {
+        return self.parseBinary(parseBitXor, &.{
+            .{ .kind = .pipe, .op = .bit_or }
+        });
     }
 
     // logical_and = bit_or { "and" bit_or } ;
-    fn parseLogicalAnd(self: *Parser) !*AstExpr {
-        return self.parseBinary(parseBitOr, &.{.{ .kind = .k_and, .op = .logical_and }});
+    fn parseLogicalAnd(self: *Parser) ExprResult {
+        return self.parseBinary(parseBitOr, &.{
+            .{ .kind = .k_and, .op = .logical_and }
+        });
     }
 
     // logical_or = logical_and { "or" logical_and } ;
-    fn parseLogicalOr(self: *Parser) !*AstExpr {
-        return self.parseBinary(parseLogicalAnd, &.{.{ .kind = .k_or, .op = .logical_or }});
+    fn parseLogicalOr(self: *Parser) ExprResult {
+        return self.parseBinary(parseLogicalAnd, &.{
+            .{ .kind = .k_or, .op = .logical_or }
+        });
     }
 
     const OpEntry = struct { kind: TokenKind, op: BinaryOp };
-    const ExprResult = (std.mem.Allocator.Error || ParseError)!*AstExpr;
 
     fn opLookUp(kind: TokenKind, comptime ops: []const OpEntry) ?BinaryOp {
         for (ops) |op| {
@@ -542,7 +603,7 @@ const Parser = struct {
         self: *Parser,
         comptime parser: fn (*Parser) ExprResult,
         comptime ops: []const OpEntry,
-    ) (std.mem.Allocator.Error || ParseError)!*AstExpr {
+    ) ExprResult {
         const line = self.lexer.line;
         const col = self.lexer.col;
 
@@ -554,7 +615,13 @@ const Parser = struct {
             expr.col = col;
             expr.filename = self.lexer.filename;
             const rhs = try parser(self);
-            expr.expr = .{ .binary = .{ .op = op, .lhs = lhs, .rhs = rhs } };
+            expr.expr = .{
+                .binary = .{
+                    .op = op,
+                    .lhs = lhs,
+                    .rhs = rhs
+                }
+            };
             lhs = expr;
         }
 
@@ -562,12 +629,12 @@ const Parser = struct {
     }
 
     // expr = postfix ;
-    fn parseExpr(self: *Parser) !*AstExpr {
+    fn parseExpr(self: *Parser) ExprResult {
         return try self.parseLogicalOr();
     }
 
     // statement = expr ";" ;
-    fn parseStmt(self: *Parser) !*AstExpr {
+    fn parseStmt(self: *Parser) ExprResult {
         const expr = try self.parseExpr();
 
         try self.expect(.{.semicolon});
@@ -653,24 +720,12 @@ const Printer = struct {
                 try self.span(.expr, "Binary ", .{});
                 try self.span(.parameter, "<", .{});
                 try self.span(.operator, "{s}", .{switch (binary.op) {
-                    .mul => "*",
-                    .div => "/",
-                    .mod => "%",
-                    .add => "+",
-                    .sub => "-",
-                    .shift_l => "<<",
-                    .shift_r => ">>",
-                    .lt => "<",
-                    .gt => ">",
-                    .leq => "<=",
-                    .geq => "<=",
-                    .bit_and => "&",
-                    .bit_xor => "^",
-                    .bit_or => "|",
-                    .logical_and => "and",
-                    .logical_or => "or",
-                    .eq => "==",
-                    .neq => "!=",
+                    .mul => "*",         .div => "/",         .mod => "%",
+                    .add => "+",         .sub => "-",         .shift_l => "<<",
+                    .shift_r => ">>",    .lt => "<",          .gt => ">",
+                    .leq => "<=",        .geq => "<=",        .bit_and => "&",
+                    .bit_xor => "^",     .bit_or => "|",      .logical_and => "and",
+                    .logical_or => "or", .eq => "==",         .neq => "!=",
                 }});
                 try self.span(.parameter, ">", .{});
                 try self.span(.misc, " @{d}:{d}\n", .{ expr.line, expr.col });
@@ -748,8 +803,15 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    const text = std.Io.Dir.readFileAlloc(.cwd(), init.io, args[1], allocator, .unlimited) catch |err| {
-        std.log.err("could not read the file `{s}`: {}", .{ args[1], err });
+    const text = std.Io.Dir.readFileAlloc(
+        .cwd(), init.io,
+        args[1], allocator,
+        .unlimited
+    ) catch |err| {
+        std.log.err(
+            "could not read the file `{s}`: {}",
+            .{ args[1], err }
+        );
         return;
     };
     defer allocator.free(text);

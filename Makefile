@@ -1,7 +1,7 @@
 CC=cc
 TARGET=momoi
 SRC=main.c
-SRC_ZIG=main.zig
+SRC_ZIG=src/main.zig
 CFLAGS=-Wall -Wextra -std=c23
 
 .PHONY: main zig clean run

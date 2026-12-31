@@ -111,7 +111,7 @@ pub const Printer = struct {
                     .mul => "*",         .div => "/",         .mod => "%",
                     .add => "+",         .sub => "-",         .shift_l => "<<",
                     .shift_r => ">>",    .lt => "<",          .gt => ">",
-                    .leq => "<=",        .geq => "<=",        .bit_and => "&",
+                    .leq => "<=",        .geq => ">=",        .bit_and => "&",
                     .bit_xor => "^",     .bit_or => "|",      .logical_and => "and",
                     .logical_or => "or", .eq => "==",         .neq => "!=",
                 }});

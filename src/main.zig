@@ -8,6 +8,37 @@ const tok = @import("token.zig");
 const Token = tok.Token;
 const TokenKind = tok.TokenKind;
 
+const eval = @import("eval.zig");
+
+
+pub fn println(ctx: *eval.Evaluator, args: std.ArrayList(eval.Value), v: *eval.Value) eval.Error!void {
+    for (args.items) |arg| {
+        switch (arg) {
+            .string => |str| {
+                try ctx.out.print("{s}", .{str});
+            },
+            .int => |int| {
+                try ctx.out.print("{d}", .{int});
+            },
+            .boolean => |b| {
+                if (b == true) {
+                    try ctx.out.print("true", .{});
+                } else {
+                    try ctx.out.print("false", .{});
+                }
+            },
+            .nil => {
+                try ctx.out.print("(nil)", .{});
+            },
+            else => break,
+        }
+    }
+
+    try ctx.out.print("\n", .{});
+    v.* = .nil;
+    return;
+}
+
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.page_allocator;
     const args = try init.minimal.args.toSlice(allocator);
@@ -48,6 +79,18 @@ pub fn main(init: std.process.Init) !void {
     printer.printModule(mod.*) catch |err| {
         std.log.err("Couldn't print module: {}", .{err});
         return;
+    };
+
+    var global_env = eval.EvalEnv{
+        .bindings = .empty,
+        .parent = null,
+    };
+    var e = eval.Evaluator{.arena = arena.allocator(), .col = 0, .line = 0, .file = args[1], .env = &global_env, .out = out};
+    try e.addToEnv("println", .{
+        .builtin = &println,
+    });
+    e.evaluateModule(mod) catch |err| {
+        std.log.err("evaluateModule: {}", .{err}); return;
     };
     try out.flush();
 }

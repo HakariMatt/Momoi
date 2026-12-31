@@ -79,7 +79,7 @@ pub const Lexer = struct {
         }
 
         if (std.ascii.isAlphabetic(self.curr_char.?) or self.curr_char == '_') {
-            while (std.ascii.isAlphanumeric(self.curr_char.?) or self.curr_char == '_') {
+            while (self.curr_char != null and std.ascii.isAlphanumeric(self.curr_char.?) or self.curr_char == '_') {
                 self.advance();
             }
 
@@ -200,6 +200,7 @@ pub const Lexer = struct {
             '!' => {
                 self.advance();
                 if (self.curr_char == '=') {
+                    self.advance();
                     return self.makeToken(.bangeq, 0, start, line, col);
                 }
                 return self.makeToken(.bang, 0, start, line, col);

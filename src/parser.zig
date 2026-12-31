@@ -68,8 +68,8 @@ pub const Parser = struct {
     // block = "{" { complete_expr } "}" ;
     fn parseBlock(self: *Parser) ExprResult {
         var expr = try self.arena.create(ast.Expr);
-        expr.line = self.lexer.line;
-        expr.col = self.lexer.col;
+        expr.line = self.curr_token.line;
+        expr.col = self.curr_token.col;
         expr.filename = self.lexer.filename;
         var stmts: std.ArrayList(*ast.Expr) = .empty;
 
@@ -98,18 +98,20 @@ pub const Parser = struct {
                 });
                 return ParseError.UnexpectedToken;
             }
+            self.advance();
 
             const param = ast.Param{.ident = .{ .name = self.curr_token.lexeme }};
             try params.append(self.arena, param);
             if (self.curr_token.kind != .coma) break;
+            self.advance();
         }
         return params;
     }
 
     fn parseFunction(self: *Parser) ExprResult {
         const func = try self.arena.create(ast.Expr);
-        func.line = self.lexer.line;
-        func.col = self.lexer.col;
+        func.line = self.curr_token.line;
+        func.col = self.curr_token.col;
         func.filename = self.lexer.filename;
 
         self.advance(); // `fn`
@@ -138,7 +140,7 @@ pub const Parser = struct {
             false_branch = try self.parseExpr();
         }
 
-        expr.expr = .{ .if_ = .{ .condition = cond, .true_branch = true_branch, .false_branch = null } };
+        expr.expr = .{ .if_ = .{ .condition = cond, .true_branch = true_branch, .false_branch = false_branch } };
         return expr;
     }
 
@@ -219,6 +221,41 @@ pub const Parser = struct {
                 self.advance();
                 return expr;
             },
+            .k_true => {
+                var expr = try self.arena.create(ast.Expr);
+                expr.filename = self.lexer.filename;
+                expr.line = line;
+                expr.col = col;
+                expr.expr = .{
+                    .literal = .{
+                        .boolean = true
+                    }
+                };
+                self.advance();
+                return expr;
+            },
+            .k_false => {
+                var expr = try self.arena.create(ast.Expr);
+                expr.filename = self.lexer.filename;
+                expr.line = line;
+                expr.col = col;
+                expr.expr = .{
+                    .literal = .{
+                        .boolean = false
+                    }
+                };
+                self.advance();
+                return expr;
+            },
+            .nil => {
+                var expr = try self.arena.create(ast.Expr);
+                expr.filename = self.lexer.filename;
+                expr.line = line;
+                expr.col = col;
+                expr.expr = .{ .literal = .nil };
+                self.advance();
+                return expr;
+            },
             else => {
                 std.log.err(
                     "{s}:{d}:{d}: unexpected token {}", .{
@@ -240,6 +277,7 @@ pub const Parser = struct {
             const arg = try self.parseExpr();
             try list.append(self.arena, arg);
             if (self.curr_token.kind == .coma) {
+                self.advance();
                 continue;
             } else {
                 break;
@@ -415,8 +453,8 @@ pub const Parser = struct {
         comptime parser: fn (*Parser) ExprResult,
         comptime ops: []const OpEntry,
     ) ExprResult {
-        const line = self.lexer.line;
-        const col = self.lexer.col;
+        const line = self.curr_token.line;
+        const col = self.curr_token.col;
 
         var lhs = try parser(self);
         while (opLookUp(self.curr_token.kind, ops)) |op| {
@@ -440,8 +478,8 @@ pub const Parser = struct {
     }
 
     fn parseAss(self: *Parser) ExprResult {
-        const line = self.lexer.line;
-        const col = self.lexer.col;
+        const line = self.curr_token.line;
+        const col = self.curr_token.col;
 
         const target = try self.parseLogicalOr();
         if (self.curr_token.kind == .eq) {

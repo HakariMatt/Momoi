@@ -7,6 +7,9 @@ const EvalError = error {
     NotImplemented,
     NotAssignable,
     NotAPlace,
+    ArgumentMismatch,
+    TypeMismatch,
+    DivisionByZero
 };
 
 pub const Error = (std.mem.Allocator.Error || EvalError || std.Io.Writer.Error);
@@ -54,8 +57,7 @@ pub const Evaluator = struct {
 
     pub fn createEnv(self: *Evaluator) std.mem.Allocator.Error!void {
         const env = try self.arena.create(EvalEnv);
-        @memset(env, 0);
-        env.parent = self.env;
+        env.* = .{ .bindings = .empty, .parent = self.env };
         self.env = env;
     }
 
@@ -86,10 +88,52 @@ pub const Evaluator = struct {
         try self.env.bindings.append(self.arena, .{ .name = name, .value = v });
     }
 
-    fn evaluateFunction(self: *Evaluator, callee: Value, args: std.ArrayList(Value)) Error!Value {
-        _ = self; _ = callee; _ = args;
-        std.log.err("evaluateFunction: Not implemented yet", .{});
-        return EvalError.NotImplemented;
+    fn evaluateFunctionCall(
+        self: *Evaluator,
+        callee: Value,
+        args: std.ArrayList(Value)
+    ) Error!Value {
+        if (callee.func.args.items.len != args.items.len) {
+            std.log.err("{s}:{d}:{d}: argument count mismatch", .{self.file, self.line, self.col});
+            return Error.ArgumentMismatch;
+        }
+
+        const caller = self.env;
+        self.env = callee.func.env;
+        self.createEnv() catch |err| {
+            self.env = caller;
+            return err;
+        };
+        defer self.env = caller;
+
+        for (callee.func.args.items, 0..) |param, i| {
+            try self.addToEnv(param.name, args.items[i]);
+        }
+
+        var v: Value = .nil;
+        if (callee.func.body.expr == .block) {
+            v = try self.evaluateBlock(callee.func.body.expr.block, false);
+        } else {
+            v = try self.evaluateExpr(callee.func.body);
+        }
+
+        return v;
+    }
+
+    fn evaluateBlock(self: *Evaluator, block: ast.BlockExpr, new_env: bool) Error!Value {
+        if (block.exprs.items.len == 0) return .nil;
+
+        const caller = self.env;
+        if (new_env) try self.createEnv();
+        defer if (new_env) {
+            self.env = caller;
+        };
+
+        var v: Value = .nil;
+        for (block.exprs.items) |expr| {
+            v = try self.evaluateExpr(expr);
+        }
+        return v;
     }
 
     fn resolvePlace(self: *Evaluator, target: *ast.Expr) Error!*Value {
@@ -101,12 +145,186 @@ pub const Evaluator = struct {
         return Error.NotAPlace;
     }
 
+    fn typeMismatch(self: *Evaluator, op: ast.BinaryOp) Error {
+        std.log.err("{s}:{d}:{d}: Type mismatch for {s}", .{self.file, self.line, self.col, @tagName(op)});
+        return Error.TypeMismatch;
+    }
+
+    fn valueToBoolean(v: Value) Value {
+        switch (v) {
+            .boolean => |b| return .{ .boolean = b },
+            .builtin => return .{ .boolean = true },
+            .int => |int| {
+                if (int == 0) return .{ .boolean = false };
+                return .{ .boolean = true };
+            },
+            .nil => return .{ .boolean = false },
+            .string => |str| {
+                if (str.len == 0) return .{ .boolean = false };
+                return .{ .boolean = true };
+            },
+            .func => return .{ .boolean = true },
+        }
+    }
+
+    fn valueToNumber(v: Value) Error!Value {
+        switch (v) {
+            .boolean => |b| return Value{ .int = @intFromBool(b) },
+            .int => |int| return Value{ .int = int },
+            else => return Error.TypeMismatch,
+        }
+    }
+
+    fn intOp(comptime op: ast.BinaryOp) BinOpFn {
+        return struct {
+            fn apply(self: *Evaluator, lhs: Value, rhs: Value) Error!Value {
+                const lv = valueToNumber(lhs) catch return typeMismatch(self, op);
+                const rv = valueToNumber(rhs) catch return typeMismatch(self, op);
+                const a = lv.int;
+                const b = rv.int;
+                return switch (op) {
+                    .add => .{ .int = a +% b },
+                    .sub => .{ .int = a -% b },
+                    .mul => .{ .int = a *% b },
+                    .div => blk: {
+                        if (b == 0) {
+                            std.log.err("{s}:{d}:{d}: division by zero", .{ self.file, self.line, self.col });
+                            return Error.DivisionByZero;
+                        }
+                        break :blk .{ .int = @divTrunc(a, b) };
+                    },
+                    .mod => blk: {
+                        if (b == 0) {
+                            std.log.err("{s}:{d}:{d}: division by zero", .{ self.file, self.line, self.col });
+                            return Error.DivisionByZero;
+                        }
+                        break :blk .{ .int = @mod(a, b) };
+                    },
+                    .shift_l => blk: {
+                        const s = std.math.cast(u6, b) orelse return typeMismatch(self, op);
+                        break :blk .{ .int = a << s };
+                    },
+                    .shift_r => blk: {
+                        const s = std.math.cast(u6, b) orelse return typeMismatch(self, op);
+                        break :blk .{ .int = a >> s };
+                    },
+                    .lt => .{ .boolean = a < b },
+                    .gt => .{ .boolean = a > b },
+                    .leq => .{ .boolean = a <= b },
+                    .geq => .{ .boolean = a >= b },
+                    .eq => .{ .boolean = a == b },
+                    .neq => .{ .boolean = a != b },
+                    .bit_and => .{ .int = a & b },
+                    .bit_xor => .{ .int = a ^ b },
+                    .bit_or => .{ .int = a | b },
+                    else => unreachable,
+                };
+            }
+        }.apply;
+    }
+
+    fn boolOp(comptime op: ast.BinaryOp) BinOpFn {
+        return struct {
+            fn apply(self: *Evaluator, lhs: Value, rhs: Value) Error!Value {
+                _ = self;
+                const a = valueToBoolean(lhs).boolean;
+                const b = valueToBoolean(rhs).boolean;
+                return switch (op) {
+                    .logical_and => .{ .boolean = a and b },
+                    .logical_or => .{ .boolean = a or b },
+                    else => unreachable,
+                };
+            }
+        }.apply;
+    }
+
+    fn negate(self: *Evaluator, operand: Value) Error!Value {
+        const v = valueToNumber(operand) catch {
+            std.log.err("{s}:{d}:{d}: not a numeric value", .{ self.file, self.line, self.col });
+            return Error.TypeMismatch;
+        };
+        return .{ .int = -%v.int };
+    }
+
+    fn bitNegate(self: *Evaluator, operand: Value) Error!Value {
+        const v = valueToNumber(operand) catch {
+            std.log.err("{s}:{d}:{d}: not a numeric value", .{ self.file, self.line, self.col });
+            return Error.TypeMismatch;
+        };
+        return .{ .int = ~v.int };
+    }
+
+    fn logicalNot(self: *Evaluator, operand: Value) Error!Value {
+        _ = self;
+        return .{ .boolean = !valueToBoolean(operand).boolean };
+    }
+
+    const UnOpFn = *const fn(*Evaluator, Value) Error!Value;
+    const unops: std.EnumArray(ast.UnaryOp, UnOpFn) = .init(.{
+        .negate = negate,
+        .bit_negate = bitNegate,
+        .logical_not = logicalNot,
+    });
+
+    const BinOpFn = *const fn(*Evaluator, Value, Value) Error!Value;
+    const binops: std.EnumArray(ast.BinaryOp, BinOpFn) = .init(.{
+        .add = intOp(.add),
+        .sub = intOp(.sub),
+        .mul = intOp(.mul),
+        .div = intOp(.div),
+        .mod = intOp(.mod),
+        .shift_l = intOp(.shift_l),
+        .shift_r = intOp(.shift_r),
+        .lt = intOp(.lt),
+        .gt = intOp(.gt),
+        .leq = intOp(.leq),
+        .geq = intOp(.geq),
+        .eq = intOp(.eq),
+        .neq = intOp(.neq),
+        .bit_and = intOp(.bit_and),
+        .bit_xor = intOp(.bit_xor),
+        .bit_or = intOp(.bit_or),
+        .logical_and = boolOp(.logical_and),
+        .logical_or = boolOp(.logical_or),
+    });
+
     fn evaluateExpr(self: *Evaluator, expr: *ast.Expr) Error!Value {
         self.file = expr.filename;
         self.line = expr.line;
         self.col = expr.col;
 
         switch (expr.expr) {
+            .while_ => |whl| {
+                var v: Value = .nil;
+                while (true) {
+                    const cond = try self.evaluateExpr(whl.condition);
+                    if (!valueToBoolean(cond).boolean) break;
+                    v = try self.evaluateExpr(whl.body);
+                }
+                return v;
+            },
+            .if_ => |if_expr| {
+                const cond = try self.evaluateExpr(if_expr.condition);
+                if (valueToBoolean(cond).boolean) {
+                    return try self.evaluateExpr(if_expr.true_branch);
+                }
+                if (if_expr.false_branch) |false_branch| {
+                    return try self.evaluateExpr(false_branch);
+                }
+                return .nil;
+            },
+            .block => |blk| {
+                return try self.evaluateBlock(blk, true);
+            },
+            .unary => |un| {
+                const operand = try self.evaluateExpr(un.operand);
+                return unops.get(un.op)(self, operand);
+            },
+            .binary => |bin| {
+                const lhs = try self.evaluateExpr(bin.lhs);
+                const rhs = try self.evaluateExpr(bin.rhs);
+                return binops.get(bin.op)(self, lhs, rhs);
+            },
             .ass => |ass| {
                 const value = try self.evaluateExpr(ass.value);
                 const target = self.resolvePlace(ass.target) catch |err| {
@@ -148,11 +366,11 @@ pub const Evaluator = struct {
                 }
             },
             .call => |call| {
-                const callee: Value = try self.evaluateExpr(call.callee);
                 var args: std.ArrayList(Value) = .empty;
                 for (call.args.items) |arg| {
                     try args.append(self.arena, try self.evaluateExpr(arg));
                 }
+                const callee: Value = try self.evaluateExpr(call.callee);
                 switch (callee) {
                     .builtin => |bltin| {
                         var v: Value = .nil;
@@ -160,7 +378,7 @@ pub const Evaluator = struct {
                         return v;
                     },
                     .func => {
-                        return try self.evaluateFunction(callee, args);
+                        return try self.evaluateFunctionCall(callee, args);
                     },
                     else => {
                         std.log.err("{s}:{d}:{d}: Expression is not callable", .{
@@ -170,12 +388,6 @@ pub const Evaluator = struct {
                     }
                 }
             },
-            else => {
-                std.log.err("{s}:{d}:{d}: Expression is not implemented", .{
-                    expr.filename, expr.line, expr.col
-                });
-                return EvalError.NotImplemented;
-            }
         }
     }
 

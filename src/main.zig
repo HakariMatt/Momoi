@@ -3,7 +3,6 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const Lexer = @import("lexer.zig").Lexer;
 const Parser = @import("parser.zig").Parser;
-const Printer = @import("printer.zig").Printer;
 const tok = @import("token.zig");
 const Token = tok.Token;
 const TokenKind = tok.TokenKind;
@@ -71,13 +70,6 @@ pub fn main(init: std.process.Init) !void {
     var p = Parser.init(text, args[1], arena.allocator());
     const mod = p.parseModule() catch |err| {
         std.log.err("parseModule: {}", .{err});
-        return;
-    };
-
-    const prefix: [1024]u8 = undefined;
-    var printer = Printer{ .out = out, .prefix = prefix };
-    printer.printModule(mod.*) catch |err| {
-        std.log.err("Couldn't print module: {}", .{err});
         return;
     };
 

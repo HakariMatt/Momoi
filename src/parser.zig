@@ -91,17 +91,17 @@ pub const Parser = struct {
         while (self.curr_token.kind != .r_paren) {
             if (self.curr_token.kind != .ident) {
                 std.log.err("{s}:{d}:{d}: expected an identifier, got `{s}`", .{
-                    self.lexer.filename,
-                    self.lexer.line,
-                    self.lexer.col,
+                    self.curr_token.filename,
+                    self.curr_token.line,
+                    self.curr_token.col,
                     self.curr_token.lexeme
                 });
                 return ParseError.UnexpectedToken;
             }
-            self.advance();
 
-            const param = ast.Param{.ident = .{ .name = self.curr_token.lexeme }};
+            const param = ast.Param{ .ident = .{ .name = self.curr_token.lexeme } };
             try params.append(self.arena, param);
+            self.advance();
             if (self.curr_token.kind != .coma) break;
             self.advance();
         }
@@ -126,8 +126,8 @@ pub const Parser = struct {
 
     fn parseIf(self: *Parser) ExprResult {
         const expr = try self.arena.create(ast.Expr);
-        expr.line = self.lexer.line;
-        expr.col = self.lexer.col;
+        expr.line = self.curr_token.line;
+        expr.col = self.curr_token.col;
         expr.filename = self.lexer.filename;
 
         self.advance(); // `if`
@@ -146,8 +146,8 @@ pub const Parser = struct {
 
     fn parseWhile(self: *Parser) ExprResult {
         const expr = try self.arena.create(ast.Expr);
-        expr.line = self.lexer.line;
-        expr.col = self.lexer.col;
+        expr.line = self.curr_token.line;
+        expr.col = self.curr_token.col;
         expr.filename = self.lexer.filename;
 
         self.advance(); // `while`
@@ -290,8 +290,8 @@ pub const Parser = struct {
     // call = "(" [arg_list] ")" ;
     fn parseCall(self: *Parser, callee: *ast.Expr) ExprResult {
         var expr = try self.arena.create(ast.Expr);
-        expr.line = self.lexer.line;
-        expr.col = self.lexer.col;
+        expr.line = self.curr_token.line;
+        expr.col = self.curr_token.col;
         expr.filename = self.lexer.filename;
         self.advance(); // if we're here we know it is `(`.
 

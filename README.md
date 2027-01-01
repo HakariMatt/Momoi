@@ -22,10 +22,8 @@ Momoi is a small toy language, more like a prototype of a language tbh. It is an
 - ref. counting, dynamic memory allocation and deallocation, a lot of bug fixes, proper error reporting, bytecode compilation, etc
 
 ## Quick start
-Needs a C23 capable compiler.
 ```sh
 make
 ./momoi examples/hello.mmi
 ```
-
-note that the source code uses `strlcpy` which may probably cause portability problems. But it works on MacOS.
+Tested with Zig version 0.17.1.

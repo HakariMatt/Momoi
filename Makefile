@@ -1,15 +1,9 @@
-CC=cc
 TARGET=momoi
-SRC=main.c
-SRC_ZIG=src/main.zig
-CFLAGS=-Wall -Wextra -std=c23
+SRC=src/main.zig
 
-.PHONY: main zig clean run
+.PHONY: main clean
 main: $(SRC)
-	$(CC) $(SRC) -o $(TARGET) $(CFLAGS)
-
-zig: $(SRC_ZIG)
-	zig build-exe $(SRC_ZIG) -femit-bin=momoi-zig
+	zig build-exe $(SRC) -femit-bin=momoi
 
 clean:
 	rm -f $(TARGET)
